@@ -38,6 +38,7 @@ class Box:
     w: int
     h: int
     score: float
+    cls: int = 0  # class id (the back detector has several)
 
 
 def fold_of(code, folds=FOLDS):
@@ -46,6 +47,9 @@ def fold_of(code, folds=FOLDS):
 
 
 class Detector:
+    """A YOLO detector exported to ONNX (ultralytics), on ONNX Runtime.
+    Also used by the back detector (vision/back_ml/detector.py)."""
+
     def __init__(self, path=MODEL_PATH):
         import onnxruntime
 
@@ -90,28 +94,37 @@ class Detector:
             # End-to-end export (YOLO26): rows of x1, y1, x2, y2, score, class,
             # already without duplicates.
             x1, y1, x2, y2, scores = output[:, :5].T
+            classes = output[:, 5].astype(int)
         else:
             # Classic head: (4 + classes, anchors) of cx, cy, w, h, scores.
             cx, cy, w, h = output[:4]
             scores = output[4:].max(axis=0)
+            classes = output[4:].argmax(axis=0)
             x1, y1, x2, y2 = cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
         keep = scores >= min_score
-        x1, y1, x2, y2, scores = (v[keep] for v in (x1, y1, x2, y2, scores))
+        x1, y1, x2, y2, scores, classes = (
+            v[keep] for v in (x1, y1, x2, y2, scores, classes)
+        )
         if output.shape[-1] != 6 and len(scores):
             rects = np.stack([x1, y1, x2 - x1, y2 - y1], axis=1).tolist()
-            kept = cv2.dnn.NMSBoxes(rects, scores.tolist(), min_score, NMS_IOU)
+            # Per class, as ultralytics does.
+            kept = cv2.dnn.NMSBoxesBatched(
+                rects, scores.tolist(), classes.tolist(), min_score, NMS_IOU
+            )
             kept = np.array(kept, dtype=int).reshape(-1)
-            x1, y1, x2, y2, scores = (v[kept] for v in (x1, y1, x2, y2, scores))
+            x1, y1, x2, y2, scores, classes = (
+                v[kept] for v in (x1, y1, x2, y2, scores, classes)
+            )
 
         height, width = shape[:2]
         boxes = []
-        for a, b, c, d, s in zip(x1, y1, x2, y2, scores):
+        for a, b, c, d, s, k in zip(x1, y1, x2, y2, scores, classes):
             a = int(np.clip((a - left) / scale, 0, width))
             b = int(np.clip((b - top) / scale, 0, height))
             c = int(np.clip((c - left) / scale, 0, width))
             d = int(np.clip((d - top) / scale, 0, height))
             if c > a and d > b:
-                boxes.append(Box(a, b, c - a, d - b, float(s)))
+                boxes.append(Box(a, b, c - a, d - b, float(s), int(k)))
         return sorted(boxes, key=lambda box: -box.score)
 
 
