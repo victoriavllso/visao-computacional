@@ -58,6 +58,9 @@ onnxslim = "==0.1.98"
 
 [feature.detector.tasks]
 train-detector = "python src/training/front_detector.py"
+# The learned back pipeline (ML_PIPELINE_PLAN.md).
+train-back-detector = "python src/training/back_detector.py"
+train-back-classifier = "python src/training/back_classifier.py"
 
 [environments]
 default = { solve-group = "default" }
@@ -75,6 +78,8 @@ compact-labels = "python src/labeling/labels.py --compact"
 eval = "python src/evaluation/back.py"
 eval-front = "python src/evaluation/front.py"
 eval-e2e = "python src/evaluation/end_to_end.py"
+# Training boxes of the back detector, from the OCR and the hand labels.
+back-boxes = "python src/training/back_boxes.py"
 
 [feature.dev.tasks]
 hooks = "pre-commit install"
