@@ -11,6 +11,12 @@ an unknown front (inconclusive truth).
 
     python src/evaluation/end_to_end.py --split dev [--limit 100]
         [--front-method yolo|ocr] [--tag name] [--workers 32]
+        [--back-method classical|ml|hybrid] [--back-cv-tag TAG]
+        [--back-cls-cv-tag TAG]
+
+--back-method picks the back pipeline (the app's APP_BACK_METHOD). With
+--back-cv-tag, each dev product is read by the learned back models of the
+fold that didn't train on it (see evaluation/back.py --cv-tag).
 
 Writes a CSV per product and a Markdown report to
 data/evaluation/e2e_<split>_<timestamp>_<tag>/, linked from
@@ -77,8 +83,16 @@ def true_readings(product, back_labels, front_label):
 
 
 def evaluate_product(args):
-    product, back_labels, front_label = args
+    product, back_labels, front_label, options = args
     code = product.code
+    if options.back_cv_tag:
+        from vision.back_ml.models import fold_models
+
+        detector, classifier = fold_models(
+            code, options.back_cv_tag, options.back_cls_cv_tag
+        )
+        # No classifier folds: none (the installed one trained on dev).
+        pipeline.BACK_ML_MODELS = (detector, classifier or False)
     truth, _ = pipeline.summarize(true_readings(product, back_labels, front_label))
     row = {"code": code, "truth": truth, "error": None}
     start = time.perf_counter()
@@ -111,7 +125,10 @@ def report(results, args, elapsed):
         "# End-to-end Evaluation Report",
         "",
         f"**Run:** {datetime.now():%Y-%m-%d %H:%M} | **Split:** `{args.split}` | "
-        f"**Front:** `{pipeline.front_method()}` | **Products:** {len(results)} | "
+        f"**Front:** `{pipeline.front_method()}` | "
+        f"**Back:** `{pipeline.back_method()}`"
+        f"{f' (folds `{args.back_cv_tag}`)' if args.back_cv_tag else ''} | "
+        f"**Products:** {len(results)} | "
         f"**Errors:** {results.error.notna().sum()} | **Time:** {elapsed:.0f} s "
         f"(median {done.seconds.median():.1f} s per product, one process)",
         "",
@@ -144,6 +161,11 @@ def parse_args():
     parser.add_argument("--front-method", choices=["yolo", "ocr"], default=None)
     parser.add_argument("--tag", default="app")
     parser.add_argument("--workers", type=int, default=os.cpu_count())
+    parser.add_argument(
+        "--back-method", choices=["classical", "ml", "hybrid"], default=None
+    )
+    parser.add_argument("--back-cv-tag", default=None)
+    parser.add_argument("--back-cls-cv-tag", default=None)
     return parser.parse_args()
 
 
@@ -152,6 +174,11 @@ def main():
     if args.front_method:
         # Read by pipeline.front_method() in each worker.
         os.environ["APP_FRONT_METHOD"] = args.front_method
+    if args.back_method:
+        os.environ["APP_BACK_METHOD"] = args.back_method
+    options = SimpleNamespace(
+        back_cv_tag=args.back_cv_tag, back_cls_cv_tag=args.back_cls_cv_tag
+    )
     products = pd.read_parquet(FILTER_PAIRS_OUTPUT_FILE)
     products = products[products.split == args.split]
     back_labels = load_labels()
@@ -159,7 +186,7 @@ def main():
     # Plain objects: pool workers need picklable rows.
     rows = [SimpleNamespace(**row) for row in products.to_dict("records")]
     tasks = [
-        (row, back_labels, front_labels[row.code])
+        (row, back_labels, front_labels[row.code], options)
         for row in rows
         if row.code in back_labels
         and row.code in front_labels
@@ -195,7 +222,10 @@ def main():
     latest_dir = EVAL_DIR / "latest"
     latest_dir.mkdir(parents=True, exist_ok=True)
     for ext in (".csv", ".md"):
-        link = latest_dir / f"e2e_{args.split}{ext}"
+        # Other back pipelines get links of their own.
+        method = pipeline.back_method()
+        suffix = "" if method == "classical" else f"_{method}"
+        link = latest_dir / f"e2e_{args.split}{suffix}{ext}"
         link.unlink(missing_ok=True)
         link.symlink_to(os.path.relpath(output.with_suffix(ext), latest_dir))
     log.info(f"Results: {output}")

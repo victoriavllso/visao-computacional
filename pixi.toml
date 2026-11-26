@@ -50,21 +50,53 @@ platforms = ["linux-64"]
 
 [feature.detector.pypi-dependencies]
 ultralytics-opencv-headless = "==8.4.192"
-torch = "==2.14.1"
-torchvision = "==0.29.1"
 # ONNX export (ultralytics would otherwise pip-install them at export).
 onnx = "==1.23.2"
 onnxslim = "==0.1.98"
 
+# torch for NVIDIA GPUs (CUDA wheels, from PyPI): environment `detector`.
+[feature.cuda]
+platforms = ["linux-64"]
+
+[feature.cuda.pypi-dependencies]
+torch = "==2.14.1"
+torchvision = "==0.29.1"
+
+# torch finds its CUDA libraries (nvidia-* wheels) through its rpath. The
+# UFSC JupyterHub image exports LD_LIBRARY_PATH to /opt/conda's own NVIDIA
+# libraries (another cuDNN), which then wins when cuDNN loads its
+# sub-libraries: CUDNN_STATUS_SUBLIBRARY_LOADING_FAILED on the first conv.
+[feature.cuda.activation.env]
+LD_LIBRARY_PATH = ""
+
+# torch for AMD GPUs (ROCm wheels): environment `detector-rocm`. Same
+# versions. Radeon cards ROCm doesn't list (e.g. RX 6600/6650/6700, gfx103x)
+# need HSA_OVERRIDE_GFX_VERSION=10.3.0, set by the activation below.
+[feature.rocm]
+platforms = ["linux-64"]
+
+[feature.rocm.pypi-dependencies]
+torch = { version = "==2.14.1", index = "https://download.pytorch.org/whl/rocm7.2" }
+torchvision = { version = "==0.29.1", index = "https://download.pytorch.org/whl/rocm7.2" }
+# torch's ROCm compiler, only on that index (PyPI has an old release only).
+triton-rocm = { version = "==3.8.0", index = "https://download.pytorch.org/whl/rocm7.2" }
+
+[feature.rocm.activation.env]
+HSA_OVERRIDE_GFX_VERSION = "10.3.0"
+
 [feature.detector.tasks]
 train-detector = "python src/training/front_detector.py"
+# The learned back pipeline (ML_PIPELINE_PLAN.md).
+train-back-detector = "python src/training/back_detector.py"
+train-back-classifier = "python src/training/back_classifier.py"
 
 [environments]
 default = { solve-group = "default" }
 dev = { features = ["dev"], solve-group = "default" }
 web = { features = ["web"], solve-group = "default" }
-# Own solve group: its packages don't move the default environment's pins.
-detector = { features = ["detector"] }
+# Own solve groups: their packages don't move the default environment's pins.
+detector = { features = ["detector", "cuda"] }
+detector-rocm = { features = ["detector", "rocm"] }
 
 [tasks]
 download = "python src/ingestion/download_dataset.py"
@@ -75,6 +107,8 @@ compact-labels = "python src/labeling/labels.py --compact"
 eval = "python src/evaluation/back.py"
 eval-front = "python src/evaluation/front.py"
 eval-e2e = "python src/evaluation/end_to_end.py"
+# Training boxes of the back detector, from the OCR and the hand labels.
+back-boxes = "python src/training/back_boxes.py"
 
 [feature.dev.tasks]
 hooks = "pre-commit install"

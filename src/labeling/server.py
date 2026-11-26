@@ -6,16 +6,21 @@
 /front  front: which "ALTO EM" warnings the front photo shows, and a box
         around each warning panel, as the ground truth for the front
         pipeline (and training data for a detector).
+/back-boxes  back: review of the automatic boxes of the back photo's fields
+        (values, '100 g' header, table), training data for the back
+        detector (vision/back_ml).
 
     python src/labeling/server.py [--labeler <name>] [--port 8765]
 
-Labels are appended to labels/{back,front}/<name>.jsonl (default:
+Labels are appended to labels/{back,front,back_boxes}/<name>.jsonl (default:
 hand-labeled.jsonl) as they are saved, so closing the page loses nothing.
 See LABELING.md.
 """
 
 import argparse
+import hashlib
 import json
+import math
 import random
 import re
 import sys
@@ -32,6 +37,7 @@ import pandas as pd
 
 from labeling.labels import DEFAULT_LABELER, load_labels
 from utils.constants import (
+    BACK_BOXES_DIR,
     BACK_LABELS_DIR,
     DATA_DIR,
     FILTER_PAIRS_OUTPUT_FILE,
@@ -40,11 +46,21 @@ from utils.constants import (
 )
 from utils.logger import Logger
 from vision.back.locate import locate_table
+from vision.back.orient import rotate
+from vision.back_ml.fields import (
+    AUTO_BOXES_FILE,
+    CLASSES,
+    ROTATIONS,
+    load_auto_boxes,
+    load_checked_boxes,
+    valid_box_entry,
+)
 
 log = Logger("labeling")
 
 PAGE = Path(__file__).parent / "page.html"
 FRONT_PAGE = Path(__file__).parent / "front.html"
+BACK_BOXES_PAGE = Path(__file__).parent / "back_boxes.html"
 FRONT_STATUSES = {"ok", "unreadable", "not_front"}
 EVAL_RESULTS = DATA_DIR / "evaluation" / "latest" / "back_dev.csv"
 NUTRIENTS = ("added_sugars", "saturated_fat", "sodium")
@@ -163,6 +179,84 @@ def valid_front_label(entry):
     )
 
 
+def needs_review(auto_entry):
+    return not auto_entry.get("complete") or bool(auto_entry.get("ambiguous"))
+
+
+def in_audit_sample(code):
+    """A fixed ~10% of the barcodes, the same on every machine."""
+    return int(hashlib.md5(code.encode()).hexdigest(), 16) % 10 == 0
+
+
+def back_boxes_queues(dev_codes, auto):
+    """{queue: [barcode]} of the /back-boxes page, in the order of dev_codes,
+    over the dev products with an automatic entry:
+    - review: automatic entries incomplete or with an ambiguous value;
+    - audit: a fixed ~10% sample of the others (complete, not ambiguous: the
+      ones used to train unchecked), to measure the automatic boxes'
+      precision;
+    - all: every one."""
+    codes = [c for c in dev_codes if c in auto]
+    return {
+        "review": [c for c in codes if needs_review(auto[c])],
+        "audit": [c for c in codes if not needs_review(auto[c]) and in_audit_sample(c)],
+        "all": codes,
+    }
+
+
+def back_boxes_items(codes, auto, checked, labels):
+    """What the page shows of each product: the automatic entry, the checked
+    one (None if not checked yet), and the hand-labeled values to box."""
+    keys = ("added_sugars", "saturated_fat", "sodium", "basis", "status", "note")
+    return [
+        {
+            "code": c,
+            "auto": auto.get(c),
+            "label": checked.get(c),
+            "values": {k: labels[c].get(k) for k in keys} if c in labels else None,
+        }
+        for c in codes
+    ]
+
+
+def clean_box_entry(entry):
+    """The checked entry to save from what the page posted, or None if it is
+    malformed."""
+    if not valid_box_entry(entry) or not valid_code(entry["code"]):
+        return None
+    # json.loads accepts NaN and Infinity.
+    if not all(math.isfinite(v) for b in entry["boxes"] for v in b["box"]):
+        return None
+    note = entry.get("note")
+    if note is not None and not isinstance(note, str):
+        return None
+    return {
+        "code": entry["code"],
+        "rotation": int(entry["rotation"]),
+        "width": int(entry["width"]),
+        "height": int(entry["height"]),
+        "boxes": [
+            {"cls": b["cls"], "box": [round(v) for v in b["box"]]}
+            for b in entry["boxes"]
+        ],
+        "status": entry["status"],
+        "note": (note or "").strip() or None,
+    }
+
+
+@lru_cache(maxsize=16)
+def rotated_photo(code, rotation):
+    """The nutrition photo turned clockwise by rotation, as JPEG: the frame
+    of the back boxes."""
+    image = cv2.imread(str(IMAGES_OUTPUT_DIR / "nutrition" / f"{code}.jpg"))
+    if image is None:
+        return None
+    ok, encoded = cv2.imencode(
+        ".jpg", rotate(image, rotation), [cv2.IMWRITE_JPEG_QUALITY, 90]
+    )
+    return encoded.tobytes() if ok else None
+
+
 @lru_cache(maxsize=64)
 def table_crop(code):
     image = cv2.imread(str(IMAGES_OUTPUT_DIR / "nutrition" / f"{code}.jpg"))
@@ -174,7 +268,8 @@ def table_crop(code):
 
 
 class Handler(BaseHTTPRequestHandler):
-    queues, off, photo_times, labels_file, front_labels_file = (None,) * 5
+    queues, off, photo_times = None, None, None
+    labels_file, front_labels_file, back_boxes_file = None, None, None
 
     def log_message(self, *args):
         pass
@@ -197,6 +292,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         if url.path == "/front":
             return self.send(200, FRONT_PAGE.read_bytes(), "text/html; charset=utf-8")
+        if url.path == "/back-boxes":
+            body = BACK_BOXES_PAGE.read_bytes()
+            return self.send(200, body, "text/html; charset=utf-8")
+
+        if url.path == "/api/back-boxes/queue":
+            name = parse_qs(url.query).get("name", ["review"])[0]
+            # Read per request: the automatic boxes can be regenerated, and
+            # other people's checked boxes arrive with git pull.
+            auto = load_auto_boxes()
+            queues = back_boxes_queues(self.queues.get("dev", []), auto)
+            items = back_boxes_items(
+                queues.get(name, []), auto, load_checked_boxes(), load_labels()
+            )
+            return self.send_json(
+                {
+                    "queues": list(queues),
+                    "classes": CLASSES,
+                    "auto_file": str(AUTO_BOXES_FILE),
+                    "auto_exists": AUTO_BOXES_FILE.exists(),
+                    "items": items,
+                }
+            )
+
+        if url.path == "/api/back-boxes/image":
+            query = parse_qs(url.query)
+            code = query.get("code", [""])[0]
+            rotation = query.get("rotation", ["0"])[0]
+            if not valid_code(code) or not rotation.isdigit():
+                return self.send(400, b"bad code or rotation", "text/plain")
+            if int(rotation) not in ROTATIONS:
+                return self.send(400, b"bad rotation", "text/plain")
+            body = rotated_photo(code, int(rotation))
+            if body is None:
+                return self.send(404, b"not found", "text/plain")
+            return self.send(200, body, "image/jpeg")
 
         if url.path == "/api/front/queue":
             name = parse_qs(url.query).get("name", ["val"])[0]
@@ -247,15 +377,23 @@ class Handler(BaseHTTPRequestHandler):
         files = {
             "/api/label": self.labels_file,
             "/api/front/label": self.front_labels_file,
+            "/api/back-boxes/label": self.back_boxes_file,
         }
         if self.path not in files:
             return self.send(404, b"not found", "text/plain")
 
-        entry = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if not valid_code(str(entry.get("code", ""))):
+        try:
+            entry = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
+            return self.send_json({"error": "not JSON"}, 400)
+        if not isinstance(entry, dict) or not valid_code(str(entry.get("code", ""))):
             return self.send_json({"error": "bad code"}, 400)
         if self.path == "/api/front/label" and not valid_front_label(entry):
             return self.send_json({"error": "bad front label"}, 400)
+        if self.path == "/api/back-boxes/label":
+            entry = clean_box_entry(entry)
+            if entry is None:
+                return self.send_json({"error": "bad back boxes entry"}, 400)
 
         entry["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         labels_file = files[self.path]
@@ -280,8 +418,12 @@ def main():
     Handler.queues, Handler.off, Handler.photo_times = build_queues()
     Handler.labels_file = BACK_LABELS_DIR / f"{labeler}.jsonl"
     Handler.front_labels_file = FRONT_LABELS_DIR / f"{labeler}.jsonl"
+    Handler.back_boxes_file = BACK_BOXES_DIR / f"{labeler}.jsonl"
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    log.info(f"Labeling tool at http://localhost:{args.port} (front: /front)")
+    log.info(
+        f"Labeling tool at http://localhost:{args.port}"
+        " (front: /front, back boxes: /back-boxes)"
+    )
     log.info(f"Labels saved to {Handler.labels_file}")
     server.serve_forever()
 

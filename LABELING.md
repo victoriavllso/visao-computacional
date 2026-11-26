@@ -81,6 +81,34 @@ Para cada produto:
 
 Marque só o que está **na foto**, mesmo que você saiba (ou o verso indique) que o produto deveria ter aviso: é exatamente isso que vamos comparar. Por isso a página não mostra nada do verso.
 
+## 3c. Verso: caixas para o detector
+
+O novo pipeline do verso usa um detector (YOLO) que acha na foto da tabela as células dos valores. As caixas para treiná-lo são geradas automaticamente (`pixi run back-boxes`, a partir do OCR e dos valores rotulados na seção 3) em `data/detector/back/auto_boxes.jsonl`; a página só revisa essas caixas. No topo de qualquer página, **back boxes →** (ou <http://localhost:8765/back-boxes>). As caixas conferidas vão para `labels/back_boxes/hand-labeled.jsonl`. Só produtos do `dev` (a `val` fica fora do treino).
+
+| Fila | O que é | Prioridade |
+| :--- | :--- | :--- |
+| `review` | Caixas automáticas incompletas (algum valor rotulado ficou sem caixa) ou ambíguas (mais de uma caixa possível) | **1ª** |
+| `audit` | Amostra fixa de ~10% das caixas automáticas completas, para medir quantas estão certas | 2ª |
+| `all` | Todos os produtos do `dev` com caixas automáticas | 3ª |
+
+"skip already checked" pula o que você ou outra pessoa já conferiu. Na `audit`, corrija o que estiver errado, mas não pule produtos: a amostra só mede a precisão se for conferida inteira.
+
+Para cada produto, a página mostra a foto já girada, as caixas atuais (coloridas por classe), os valores rotulados do verso e o que ficou faltando (`missing`) ou ambíguo (`ambiguous`) nas caixas automáticas. Marque, na **primeira coluna numérica** (100 g / 100 ml):
+
+| Classe | Tecla | Caixa em volta de |
+| :--- | :--- | :--- |
+| `table` | `1` | a tabela inteira (ou o bloco de texto linear) |
+| `basis_header` | `2` | o cabeçalho "100 g" / "100 ml" dessa coluna |
+| `added_sugars_value` | `3` | a célula do valor de açúcares adicionados nessa coluna |
+| `saturated_fat_value` | `4` | a célula do valor de gorduras saturadas |
+| `sodium_value` | `5` | a célula do valor de sódio |
+| `not_significant_sentence` | `6` | a frase "Não contém quantidades significativas de ...", quando houver |
+
+- Escolha a classe (`1`–`6`) e **arraste** sobre a foto. Clique numa caixa para selecioná-la: `Del` apaga, um número troca a classe. `U` desfaz, `Z` amplia, `H` esconde os nomes das classes.
+- Valor que ficou **vazio** no rótulo do verso: sem caixa. Tabela antiga (só por porção) ou foto sem tabela: nenhuma caixa; salve assim mesmo.
+- Foto de lado ou de cabeça para baixo: corrija a rotação (botões 0°/90°/180°/270°). Mudar a rotação apaga as caixas (ficariam no lugar errado); desenhe de novo.
+- **Enter** salva e vai para o próximo. **Skip (leave out of training)** salva o produto como fora do treino (foto cortada, borrada, duas tabelas...).
+
 ## 4. Enviar
 
 Envie com frequência, para os outros não repetirem os mesmos produtos:
@@ -100,4 +128,5 @@ De vez em quando, para tirar as linhas repetidas (produto salvo mais de uma vez)
 - `pixi run eval --split dev`: avaliação do pipeline do verso; `--hand-only` avalia só os produtos rotulados à mão.
 - `pixi run pipeline` (etapa 4): os avisos esperados de cada produto também usam os rótulos manuais.
 - `pixi run eval-front --split dev [--method yolo]`: avaliação do pipeline da frente contra os rótulos da frente (avisos marcados).
+- `pixi run -e detector train-back-detector`: as caixas do verso (`labels/back_boxes/`, conferidas à mão; senão as automáticas completas) treinam o detector do verso; produtos marcados com **Skip** ficam fora.
 - `pixi run -e detector train-detector`: as caixas dos painéis (só da `dev`) treinam o detector de avisos; fotos da frente sem caixa são exemplos negativos, por isso um aviso visível precisa de caixa.
