@@ -38,6 +38,9 @@ Everything runs inside the pixi environment, through `pixi run <task>` (tasks in
 | `pixi run eval --split dev --hand-only` | Evaluate the back pipeline (options below) |
 | `pixi run eval-front --split dev [--method yolo]` | Evaluate the front pipeline ("ALTO EM" warnings) |
 | `pixi run -e detector train-detector` | Train the front warning detector (GPU; environment `detector`, Linux) |
+| `pixi run back-boxes` | Make the back detector's training boxes from the OCR and the hand labels |
+| `pixi run -e detector train-back-detector` / `train-back-classifier` | Train the learned back pipeline's models (GPU) |
+| `pixi run eval --split dev --hand-only --back ml\|hybrid --cv-tag <tag>` | Evaluate the learned back pipeline (out-of-fold on dev) |
 | `pixi run label` | Open the hand-labeling tool (see [LABELING.md](LABELING.md)) |
 | `pixi run compact-labels` | Merge the hand label files into one, one entry per product |
 | `pixi run -e web app` | Open the web app at http://localhost:8000 (see [web/README.md](web/README.md)) |
@@ -456,6 +459,28 @@ Tried and dropped:
 | YOLO + OCR **or** whole-photo OCR (union) | 97.8% (+0.2) on dev, 96.4% on val (−1.3) | costs both methods and adds the OCR's false positives (val was only scored, not used to drop it) |
 
 **Where errors remain** (YOLO + OCR, dev, 12 photos): 5 panels not detected (2 of them vertical, one 64 × 17 px), 5 detected but misread by the OCR (*PALTOEM* alone, *ANMSUAR*, *SÓO1O*), and 2 false positives (one on a partly visible panel the hand label marks without a warning).
+
+---
+
+## 🤖 Learned Back Pipeline (back-ml)
+
+**`src/vision/back_ml/`** is a second way to read the back photo, with models trained on the dev hand labels, next to the classical pipeline. The plan, the reasons and the phases are in [ML_PIPELINE_PLAN.md](ML_PIPELINE_PLAN.md). Why: the right number is usually among the OCR's (≈92% of non-zero labeled values appear in one small RapidOCR pass on dev), and most of the classical pipeline's errors are picking the wrong one (row, column) on curved or offset tables, rules that fit dev better than val.
+
+```
+photo ─► photo-type classifier (YOLO-cls) ─► old format / no table: abstain
+      ─► field detector (YOLO): table · '100 g' header · each value's cell · "não contém" sentence
+         (turned when nothing is found upright; again on the table's crop)
+      ─► RapidOCR recognition of each cell ─► number; the row's label, left of it, must be the nutrient's
+      ─► BackResult (same as read_back) ─► rules.anvisa.assess
+```
+
+- **Training boxes without drawing them all** (`pixi run back-boxes`, `vision/back_ml/autobox.py`): RapidOCR reads the whole photo with a box per word, and each hand-labeled value is matched with the number on its label's line, right of it (first column first). Values found only with a wider band (a bottom row shifted above its label), or with another number closer to the line, are marked ambiguous. Ambiguous and incomplete photos are checked by hand in the labeling tool (`/back-boxes`, [LABELING.md](LABELING.md) 3c); checked boxes go to `labels/back_boxes/` and replace the automatic ones. Only complete photos train the detector (a value without its box would teach "no cell here"); old-format and no-table photos are negatives. On 40 dev photos with the small model, 84% of the readable ones came out complete.
+- **Training** (`src/training/back_detector.py`, `back_classifier.py`, environment `detector`): the front detector's protocol. Dev only; 5 folds by barcode for out-of-fold scores, plus a final model on all of dev for val; fixed epochs, last weights, no selection on held-out photos. The detector trains on each photo and on its table's crop (YOLO26n, `imgsz` 1280, no flips, mosaic 0.5 closed for the last 30 epochs); the classifier on letterboxed photos (YOLO26n-cls, 640, rare classes repeated). Models are exported to ONNX and run on ONNX Runtime (CPU), ~1 s per photo.
+- **Hybrid** (`--back hybrid`, `vision/back_ml/hybrid.py`): both pipelines read the photo; a value both read the same is kept, one only one read is taken, and a disagreement gives an unknown value (inconclusive) by default (`--value-rule`); either pipeline seeing an old-format table abstains (`--type-rule`).
+- **Evaluation**: `pixi run eval ... --back ml|hybrid --cv-tag <detector tag> [--cls-cv-tag <classifier tag>]` reads each dev product with the fold model that didn't see it; `pixi run eval-e2e ... --back-method ml|hybrid --back-cv-tag <tag>` does the same end to end. Without `--cv-tag` the installed models (`models/back_detector.onnx`, `models/back_classifier.onnx`) are used, which trained on dev: in-sample. Results link to `data/evaluation/latest/back_<split>_<method>.*` and `e2e_<split>_<method>.*`.
+- **App**: `APP_BACK_METHOD=ml|hybrid` (default: the classical pipeline until the learned one is scored on val).
+
+No results yet: the models are trained on the UFSC server (see ML_PIPELINE_PLAN.md, "Running it").
 
 ---
 

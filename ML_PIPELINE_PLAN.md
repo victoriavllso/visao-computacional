@@ -114,3 +114,57 @@ Recommended use: only as the phase 0 ceiling reference, or as a tiebreaker in hy
 1. Is a VLM acceptable for this course and the app at all? If yes, add it in phase 0 as the reference.
 2. Who reviews and draws the back boxes in phase 2 (roughly 1–2 hours)?
 3. Apply the ERROR_ANALYSIS §8 label fixes before training?
+
+---
+
+## 9. Status (2026-11-26)
+
+Implemented on branch `back-ml-pipeline`; **no model trained on real data yet** (no GPU locally). What exists:
+
+| Phase | State | Where |
+| :- | :--- | :--- |
+| 0 | The ERROR_ANALYSIS §8 labels were already re-checked by hand on 2026-11-16 (not edited here). Classical val baseline: to run. | — |
+| 1 | Classifier training + inference written; smoke-tested (1 epoch, CPU) | `src/training/back_classifier.py`, `src/vision/back_ml/models.py` |
+| 2 | Automatic boxes written and checked by eye on 40 dev photos (small OCR model: 84% of readable photos complete); review page `/back-boxes` | `src/vision/back_ml/autobox.py`, `src/training/back_boxes.py`, `src/labeling/back_boxes.html` |
+| 3 | Detector training written; smoke-tested (1 epoch, CPU, ONNX export) | `src/training/back_detector.py` |
+| 4 | Reader and assembly; unit tests | `src/vision/back_ml/pipeline.py`, `tests/test_back_ml.py` |
+| 5 | `--back ml\|hybrid`, `--cv-tag`, `--cls-cv-tag` in the back evaluation; `--back-method`, `--back-cv-tag` end to end; cache `data/cache/back_ml/` | `src/evaluation/back.py`, `src/evaluation/end_to_end.py` |
+| 6 | Hybrid rules written (default: disagreement → unknown); the rule is to be chosen on dev out-of-fold | `src/vision/back_ml/hybrid.py` |
+| 7 | App switch `APP_BACK_METHOD` (default stays classical); README section | `web/app/pipeline.py`, `README.md` |
+
+Deviations from the plan above:
+- The photo-type classifier has 3 classes (readable, old_format, no_table): linear text is read like a table, and has only 28 dev photos.
+- The detector also learns old-format and no-table photos as negatives, so finding no value cell is itself evidence against a readable table.
+- Rotation is chosen by the detector (the turn whose value cells score best), not by Tesseract OSD.
+
+## 10. Running it (UFSC server)
+
+```bash
+git fetch && git checkout back-ml-pipeline && pixi install && pixi install -e detector
+
+# 0. Classical baseline on val, once (the current code was never scored on val)
+pixi run eval --split val --hand-only --workers 32 --tag classical_baseline
+
+# 2. Automatic boxes (whole-photo RapidOCR, medium model; minutes)
+pixi run back-boxes --workers 32
+#    optional: check the doubtful ones locally (copy data/detector/back/auto_boxes.jsonl
+#    to the same path locally, `pixi run label`, page /back-boxes), commit labels/back_boxes/
+
+# 1 + 3. Models: 5 folds + final each (one GPU)
+pixi run -e detector train-back-classifier --workers 16
+pixi run -e detector train-back-detector --workers 16
+
+# 5. Dev, out of fold
+pixi run eval --split dev --hand-only --workers 32 --ocr-cache \
+    --back ml --cv-tag yolo26n_1280 --cls-cv-tag yolo26n_cls_640
+for rule in unknown confident classical ml; do
+  pixi run eval --split dev --hand-only --workers 32 --ocr-cache \
+      --back hybrid --cv-tag yolo26n_1280 --cls-cv-tag yolo26n_cls_640 --value-rule $rule
+done
+pixi run eval-e2e --split dev --workers 32 --back-method hybrid \
+    --back-cv-tag yolo26n_1280 --back-cls-cv-tag yolo26n_cls_640
+```
+
+To bring back: the terminal summary of `back-boxes`; `data/detector/back/auto_boxes.jsonl`; `data/detector/back/yolo26n_1280/*.json` and `data/detector/back_cls/yolo26n_cls_640/*.json` (held-out scores); the `.md` and `.csv` reports linked from `data/evaluation/latest/` (`back_val.*`, `back_dev_ml.*`, `back_dev_hybrid.*`, `e2e_dev_hybrid.*`, each hybrid run's own folder); and `data/cache/back_ml/` (tar), so rule changes can be scored locally.
+
+Val (phase 7) only after the rules are fixed on dev: `pixi run -e detector train-back-detector --folds all --install` (and the classifier), then `pixi run eval --split val --hand-only --back ml|hybrid` and `pixi run eval-e2e --split val --back-method hybrid`, once.

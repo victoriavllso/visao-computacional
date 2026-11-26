@@ -9,7 +9,9 @@ front_path None: only the nutrition table is read, and the verdict is "info"
 `read_photos` runs the real pipelines: back (nutrition table) → rules
 (required warnings) → front (printed warnings). The front uses YOLO + OCR when
 the detector weights (models/front_detector.onnx) are there, OCR on the whole
-photo otherwise; APP_FRONT_METHOD=ocr|yolo forces one.
+photo otherwise; APP_FRONT_METHOD=ocr|yolo forces one. The back uses the
+classical pipeline; APP_BACK_METHOD=ml|hybrid uses the learned one
+(vision/back_ml, models/back_*.onnx) or both combined (ML_PIPELINE_PLAN.md).
 
 APP_PIPELINE=mock switches to `read_mock`, which makes up the readings from a
 hash of the two files (fast; used by the app's tests and to demo every
@@ -247,16 +249,45 @@ def front_method():
     return "yolo" if MODEL_PATH.exists() else "ocr"
 
 
+# Models of the learned back pipeline, (detector, classifier); None: the
+# installed ones (models/back_*.onnx). The end-to-end evaluation sets the
+# cross-validation models of each dev product (evaluation/end_to_end.py).
+BACK_ML_MODELS = (None, None)
+
+
+def back_method():
+    method = os.environ.get("APP_BACK_METHOD", "classical")
+    return method if method in ("classical", "ml", "hybrid") else "classical"
+
+
+def read_back_photo(image):
+    """(BackResult, version text) of the back pipeline chosen."""
+    from vision.back.pipeline import ENGINE, read_back
+
+    method = back_method()
+    classical_version = f"locate + Tesseract/RapidOCR ({ENGINE})"
+    if method == "classical":
+        return read_back(image), classical_version
+
+    from vision.back_ml import hybrid
+    from vision.back_ml.pipeline import read_back_ml
+
+    ml = read_back_ml(image, *BACK_ML_MODELS)
+    if method == "ml":
+        return ml, "YOLO + RapidOCR (back-ml)"
+    combined = hybrid.combine(read_back(image), ml)
+    return combined, f"{classical_version} + YOLO (hybrid)"
+
+
 def read_photos(front_path: Path | None, back_path: Path) -> Readings:
     """The real pipelines. Heavy imports (OCR models, detector) happen here,
     at the first analysis, and stay loaded."""
     import cv2
 
     from rules.anvisa import Exemption, Nutrient, assess
-    from vision.back.pipeline import ENGINE, read_back
     from vision.front.warnings import read_front
 
-    back = read_back(_imread(back_path))
+    back, back_version = read_back_photo(_imread(back_path))
     facts = back.reading.facts
     readable = back.readable
     nutrition = {
@@ -277,7 +308,7 @@ def read_photos(front_path: Path | None, back_path: Path) -> Readings:
         required = {n.value: None for n in Nutrient}
 
     versions = {
-        "back": f"locate + Tesseract/RapidOCR ({ENGINE})",
+        "back": back_version,
         "rules": "IN 75/2020, Anexo XV",
     }
     if front_path is None:
