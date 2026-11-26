@@ -23,6 +23,7 @@ import math
 from dataclasses import dataclass
 
 from rules.anvisa import Nutrient
+from vision.back.classify import NUTRITION_WORDS
 from vision.back.parse import (
     NOT_SIGNIFICANT,
     TOKEN,
@@ -171,7 +172,13 @@ def numbers_right_of(label, tokens, band=LINE_BAND):
     token, value), nearest first."""
     out = []
     for token in tokens:
-        if token is label or is_unit(token.word()):
+        # A digit, not a letter read as one: 'o' (a Portuguese word) parses
+        # as 0, and zeros are everywhere.
+        if (
+            token is label
+            or is_unit(token.word())
+            or not any(c.isdigit() for c in token.text)
+        ):
             continue
         value = parse_number(token.text)
         if value is None:
@@ -250,18 +257,25 @@ def column_headers(headers, value_boxes, basis):
 
 
 def column_header(headers, value, basis):
-    """The header above the value (nearest in x)."""
+    """The header above the value (nearest in x; of the labeled basis
+    first: the class doesn't tell the basis, but a header of the other one
+    may be a misreading of another column's)."""
     column_x, top = value[0] + value[2] / 2, value[1]
     above = [
         (box, b)
         for box, b in headers
         if box[1] + box[3] <= top + 0.5 * box[3]
         and abs(box[0] + box[2] / 2 - column_x) <= 1.5 * max(box[2], 1)
-        and (basis is None or b == basis)
     ]
     if not above:
         return None
-    return min(above, key=lambda h: abs(h[0][0] + h[0][2] / 2 - column_x))[0]
+    return min(
+        above,
+        key=lambda h: (
+            basis is not None and h[1] != basis,
+            abs(h[0][0] + h[0][2] / 2 - column_x),
+        ),
+    )[0]
 
 
 def overlaps(a, b):
@@ -383,10 +397,32 @@ def auto_boxes(lines, label):
         "missing": missing,
         "ambiguous": ambiguous,
         "found": len(values),
+        "found_nonzero": sum(
+            1 for n in Nutrient if label.get(n.value) and n.value not in missing
+        ),
+        "nutrition_lines": nutrition_lines(lines),
     }
+
+
+def nutrition_lines(lines):
+    """Text lines with a nutrition word: many when the photo is read upright,
+    few when it is read on its side (a cue to choose the turn)."""
+    return sum(
+        1
+        for _, text, _, _ in lines
+        if any(w in normalize(text) for w in NUTRITION_WORDS)
+    )
 
 
 def no_boxes():
     """Photos without a new-format table (old format, no table): negatives,
     every field absent."""
-    return {"boxes": [], "complete": True, "missing": [], "ambiguous": [], "found": 0}
+    return {
+        "boxes": [],
+        "complete": True,
+        "missing": [],
+        "ambiguous": [],
+        "found": 0,
+        "found_nonzero": 0,
+        "nutrition_lines": 0,
+    }

@@ -3,3 +3,5 @@ data/
 **/__pycache__/
 rascunho/
 .pixi/
+# Pretrained weights ultralytics downloads to the working directory.
+/*.pt

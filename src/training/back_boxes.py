@@ -104,8 +104,15 @@ def box_photo(task):
                 height=turned.shape[0],
                 width=turned.shape[1],
             )
-            # Most values placed, then fewest doubts; ties keep the earlier turn.
-            key = (entry["found"], -len(entry["ambiguous"]))
+            # Most non-zero values placed (zeros match by chance on text read
+            # sideways), then the most nutrition words read (text upright),
+            # then values placed and fewest doubts; ties keep the earlier turn.
+            key = (
+                entry["found_nonzero"],
+                entry["nutrition_lines"],
+                entry["found"],
+                -len(entry["ambiguous"]),
+            )
             if best is None or key > best[0]:
                 best = (key, entry)
             if not entry["missing"]:

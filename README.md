@@ -38,6 +38,7 @@ Everything runs inside the pixi environment, through `pixi run <task>` (tasks in
 | `pixi run eval --split dev --hand-only` | Evaluate the back pipeline (options below) |
 | `pixi run eval-front --split dev [--method yolo]` | Evaluate the front pipeline ("ALTO EM" warnings) |
 | `pixi run -e detector train-detector` | Train the front warning detector (GPU; environment `detector`, Linux) |
+| `pixi run -e detector-rocm <task> --device 0` | The same training tasks on an AMD GPU (ROCm; Linux) |
 | `pixi run back-boxes` | Make the back detector's training boxes from the OCR and the hand labels |
 | `pixi run -e detector train-back-detector` / `train-back-classifier` | Train the learned back pipeline's models (GPU) |
 | `pixi run eval --split dev --hand-only --back ml\|hybrid --cv-tag <tag>` | Evaluate the learned back pipeline (out-of-fold on dev) |
