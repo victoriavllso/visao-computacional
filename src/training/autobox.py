@@ -20,6 +20,7 @@ Pure logic on plain data, so it is tested without OCR (tests/test_back_ml.py).
 """
 
 import math
+import re
 from dataclasses import dataclass
 
 from rules.anvisa import Nutrient
@@ -47,8 +48,27 @@ HEADER_LIQUID = {"100ml", "100mi", "100m1"}
 TABLE_ABOVE = 3.5
 TABLE_BELOW = 2.0
 TABLE_SIDEWAYS = 4.0
-# Lines below the sentence's first that still belong to it.
-SENTENCE_LINES = 3
+# Lines of the sentence at most: it runs to its closing period, and stops
+# before a footnote line ('*Percentual de valores diários...').
+SENTENCE_LINES = 5
+FOOTNOTE_WORDS = ("percentual", "valoresdiarios", "noalimento", "ingredientes")
+# When the labeled value appears more than once near its label, a number on
+# another text line than the label must belong to the label's row: of the lines starting left of it (the label column), the one nearest
+# across (row_owner). A neighbouring row's zero, a %VD cell of another row,
+# the other block of a side-by-side table are someone else's. Lines level
+# with the number (within OWNER_BAND label heights) win, nearest first.
+OWNER_BAND = 0.6
+# Labels starting within this many label heights of the nearest one are
+# the same block (indented sub-rows start ~1-2 heights right).
+BLOCK_REACH = 4.0
+# Columns that aren't per 100 g/ml: a value under one of these headers is
+# the portion's or the %VD (a misread 100 g cell leaves the portion's first).
+PORTION_HEADER = re.compile(r"^(\d+(?:[.,]\d+)?)(g|9|ml|mi)$")
+VD_HEADERS = ("vd", "%vd")
+# Value boxes are widened by this share of their height on each side:
+# RapidOCR's word boxes come from character positions and often start
+# inside the first digit (review of 2026-11-28: ~88 of 681 photos).
+VALUE_MARGIN = 0.2
 
 
 def lerp(a, b, t):
@@ -191,12 +211,125 @@ def match_value(tokens, nutrient, value):
     return token, doubtful
 
 
+def letter_word(token):
+    word = normalize(token.text)
+    return sum(c.isalpha() for c in word) >= 3 and not is_unit(token.word())
+
+
+def text_direction(tokens):
+    """The photo's text direction: the median over lines spanning at least
+    4 line heights, from their first token's center to their last's (a
+    short word's box can tilt by several degrees on its own)."""
+    angles = []
+    for line in by_line(tokens).values():
+        if len(line) < 2:
+            continue
+        first, last = line[0].center, line[-1].center
+        dx, dy = last[0] - first[0], last[1] - first[1]
+        if math.hypot(dx, dy) >= 4 * line[0].height:
+            angles.append(math.atan2(dy, dx))
+    if not angles:
+        return None
+    angle = sorted(angles)[len(angles) // 2]
+    return math.cos(angle), math.sin(angle)
+
+
+def row_owner(number, tokens, label, direction=None):
+    """The row label a number belongs to: the first word with letters of
+    each text line left of it (the label column), the one nearest across
+    the photo's text direction (text_direction; the label's own if none).
+    None when no line starts left of it."""
+    ux, uy = direction or label.direction
+    nx, ny = number.center
+    candidates = []
+    for line in by_line(tokens).values():
+        words = [t for t in line if letter_word(t)]
+        if not words:
+            continue
+        start = min(words, key=lambda t: t.center[0] * ux + t.center[1] * uy)
+        dx, dy = nx - start.center[0], ny - start.center[1]
+        along = (dx * ux + dy * uy) / label.height
+        across = abs(-dx * uy + dy * ux) / label.height
+        if 0 < along <= MAX_REACH:
+            candidates.append((across, along, start))
+    if not candidates:
+        return None
+    # The block of labels nearest to its left (side-by-side tables have the
+    # other block's labels level with it, much farther left; within a block
+    # labels start up to a few heights apart, indented), then the label
+    # nearest across in that block.
+    level = [c for c in candidates if c[0] <= OWNER_BAND]
+    pool = level or candidates
+    nearest = min(c[1] for c in pool)
+    block = [c for c in candidates if c[1] <= nearest + BLOCK_REACH]
+    return min(block, key=lambda c: c[0])[2]
+
+
+def other_headers(tokens):
+    """Boxes of the portion ('30 g', one token or two) and %VD headers on a
+    '100 g'/'100 ml' header's row: elsewhere 'NN g' is a value."""
+    hundreds = [box for box, _ in header_tokens(tokens)]
+    if not hundreds:
+        return []
+    found = []
+    for line in by_line(tokens).values():
+        texts = [normalize(t.text) for t in line]
+        for i, text in enumerate(texts):
+            following = texts[i + 1] if i + 1 < len(texts) else ""
+            match = PORTION_HEADER.match(text)
+            parts = None
+            if text in VD_HEADERS:
+                parts = line[i : i + 1]
+            elif match and float(match.group(1).replace(",", ".")) != 100:
+                parts = line[i : i + 1]
+            elif (
+                text.isdigit() and text != "100" and following in ("g", "9", "ml", "mi")
+            ):
+                parts = line[i : i + 2]
+            # A header cell is a short line of its own ('30 g', '%VD*'), not
+            # words inside linear text ('Por 100 ml (200 ml, %VD*): ...').
+            words = [t for t in line if normalize(t.text)]  # not '%', '*'
+            if parts is None or len(words) > len(parts) + 1:
+                continue
+            box = union([p.box for p in parts])
+            center = box[1] + box[3] / 2
+            if any(abs(h[1] + h[3] / 2 - center) <= 0.7 * h[3] for h in hundreds):
+                found.append(box)
+    return found
+
+
+def under_other_column(number, headers):
+    """Whether the number sits under one of `headers` (other_headers)."""
+    x0, top, w, _ = number.box
+    center = x0 + w / 2
+    return any(
+        hy + hh <= top + 0.5 * hh and abs(hx + hw / 2 - center) <= 0.6 * max(hw, w)
+        for hx, hy, hw, hh in headers
+    )
+
+
 def match_in_band(tokens, nutrient, value, band):
     options = []
+    others = other_headers(tokens)
+    direction = text_direction(tokens)
     for label in label_tokens(tokens, nutrient):
         numbers = numbers_right_of(label, tokens, band)
         for position, (along, across, token, read) in enumerate(numbers):
             if not same_value(read, value):
+                continue
+            # The same value elsewhere near the label (zeros, '0,7' on both
+            # sugar rows): it must belong to the label's row. A value found
+            # once is taken as before (row_owner misjudges curved packages).
+            twins = [
+                c
+                for c in numbers_right_of(label, tokens, WIDE_BAND)
+                if c[2] is not token and same_value(c[3], value)
+            ]
+            if twins and token.line != label.line:
+                owner = row_owner(token, tokens, label, direction)
+                if owner is not None and owner.line != label.line:
+                    continue
+            if under_other_column(token, others):
                 continue
             # Another number before it on the line, closer to the line:
             # maybe the true first column, misread or mislabeled.
@@ -227,6 +360,51 @@ def header_tokens(tokens):
             parts = line[i : i + 1] if text != "100" else line[i : i + 2]
             headers.append((union([p.box for p in parts]), basis))
     return headers
+
+
+def linear_header(tokens, value_boxes, basis):
+    """The '100 g' / '100 ml' of linear text ('Por 100 g (50 g, %VD*): ...'):
+    the one after 'Por' first, then of the labeled basis, then the nearest to
+    the values (a 'Porção: 100 g' line or a recipe also has one). None
+    without values to anchor it."""
+    if not value_boxes:
+        return None
+    after_por = set()
+    for line in by_line(tokens).values():
+        for previous, token in zip(line, line[1:]):
+            if normalize(previous.text) == "por":
+                after_por.add(id(token))
+    candidates = []
+    for line in by_line(tokens).values():
+        texts = [normalize(t.text) for t in line]
+        for i, text in enumerate(texts):
+            following = texts[i + 1] if i + 1 < len(texts) else ""
+            if text in HEADER_LIQUID or (text == "100" and following in ("ml", "mi")):
+                found = "100ml"
+            elif text in HEADER_SOLID or (text == "100" and following in ("g", "9")):
+                found = "100g"
+            else:
+                continue
+            parts = line[i : i + 1] if text != "100" else line[i : i + 2]
+            box = union([p.box for p in parts])
+            cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+            distance = min(
+                math.hypot(cx - (v[0] + v[2] / 2), cy - (v[1] + v[3] / 2))
+                for v in value_boxes
+            ) / max(box[3], 1)
+            if distance > MAX_REACH:
+                continue
+            candidates.append(
+                (
+                    (
+                        id(line[i]) not in after_por,
+                        basis is not None and found != basis,
+                        distance,
+                    ),
+                    box,
+                )
+            )
+    return min(candidates, key=lambda c: c[0])[1] if candidates else None
 
 
 def union(boxes):
@@ -303,20 +481,43 @@ def table_box(core, line_boxes, line_height):
 
 
 def sentence_box(lines, tokens):
-    """The "não contém quantidades significativas" sentence: its first line
-    and up to SENTENCE_LINES - 1 lines right below it."""
+    """The "não contém quantidades significativas" sentence: from its first
+    line (the one with 'signific', or the line before it when that one
+    starts the sentence: 'Não contém quantidades' / 'significativas de...')
+    down to the line ending with its period, at most SENTENCE_LINES lines,
+    never into a footnote."""
     line_boxes = {i: union([t.box for t in ts]) for i, ts in by_line(tokens).items()}
-    for index, (_, text, _, _) in enumerate(lines):
-        if NOT_SIGNIFICANT not in normalize(text) or index not in line_boxes:
+    texts = [normalize(text) for _, text, _, _ in lines]
+    for index, text in enumerate(texts):
+        if NOT_SIGNIFICANT not in text or index not in line_boxes:
             continue
-        first = line_boxes[index]
+        start = index
+        if "contem" not in text and index - 1 in line_boxes:
+            before = texts[index - 1]
+            if "contem" in before and not before.endswith(("g", "mg")):
+                start = index - 1
+        first = line_boxes[start]
         boxes, bottom = [first], first[1] + first[3]
+        done = lines[start][1].rstrip().endswith(".")
+        if start != index:
+            boxes.append(line_boxes[index])
+            bottom = max(bottom, line_boxes[index][1] + line_boxes[index][3])
+            done = lines[index][1].rstrip().endswith(".")
         below = sorted(
-            (b for i, b in line_boxes.items() if i != index and b[1] >= first[1]),
-            key=lambda b: b[1],
+            (
+                (b, i)
+                for i, b in line_boxes.items()
+                if i not in (start, index) and b[1] >= first[1]
+            ),
+            key=lambda c: c[0][1],
         )
-        for b in below:
-            if len(boxes) >= SENTENCE_LINES:
+        for b, i in below:
+            if done or len(boxes) >= SENTENCE_LINES:
+                break
+            text = lines[i][1].strip()
+            if text.startswith("*") or any(
+                w in normalize(text) for w in FOOTNOTE_WORDS
+            ):
                 break
             if (
                 b[1] - bottom <= first[3]
@@ -325,6 +526,7 @@ def sentence_box(lines, tokens):
             ):
                 boxes.append(b)
                 bottom = b[1] + b[3]
+                done = text.endswith(".")
         return union(boxes)
     return None
 
@@ -339,29 +541,39 @@ def auto_boxes(lines, label):
     label: {"boxes", "complete", "missing", "ambiguous", "found"}."""
     tokens = tokens_of(lines)
     boxes, missing, ambiguous, values = [], [], [], []
+    unboxed = []
     listed = sentence_nutrients(lines)
     for nutrient in Nutrient:
         value = label.get(nutrient.value)
         if value is None:
+            # Empty in the label: the row isn't printed, or it can't be read
+            # (LABELING.md). On a partly readable photo it may be a cell that
+            # is there: without its box the detector would learn it isn't.
+            if label.get("status") == "partial":
+                unboxed.append(nutrient.value)
             continue
         token, doubtful = match_value(tokens, nutrient, float(value))
         if token is not None:
-            boxes.append({"cls": VALUE_CLASSES[nutrient], "box": token.box})
-            values.append(token.box)
+            x, y, w, h = token.box
+            margin = VALUE_MARGIN * h
+            box = [max(0.0, x - margin), y, w + 2 * margin, h]
+            boxes.append({"cls": VALUE_CLASSES[nutrient], "box": box})
+            values.append(box)
             if doubtful:
                 ambiguous.append(nutrient.value)
         elif not (value == 0 and nutrient in listed):
             missing.append(nutrient.value)
 
-    found_headers = column_headers(header_tokens(tokens), values, label.get("basis"))
+    if label.get("status") == "linear":
+        header = linear_header(tokens, values, label.get("basis"))
+        found_headers = [header] if header is not None else []
+    else:
+        found_headers = column_headers(
+            header_tokens(tokens), values, label.get("basis")
+        )
     for header in found_headers:
         boxes.append({"cls": "basis_header", "box": header})
-    if (
-        not found_headers
-        and values
-        and label.get("basis")
-        and label.get("status") != "linear"
-    ):
+    if not found_headers and values and label.get("basis"):
         missing.append("basis_header")
 
     # Boxed whatever it lists: an unboxed sentence would teach "no sentence".
@@ -380,13 +592,19 @@ def auto_boxes(lines, label):
         ):
             table = union([table, sentence])
         boxes.insert(0, {"cls": "table", "box": table})
+    else:
+        # A readable table with no value or header boxed (all values empty,
+        # or zero by the "não contém" sentence): nothing to draw its box
+        # around, and without it the detector would learn "no table here".
+        unboxed.append("table")
 
     for b in boxes:
         b["box"] = [int(round(v)) for v in b["box"]]
     return {
         "boxes": boxes,
-        "complete": not missing,
+        "complete": not missing and not unboxed,
         "missing": missing,
+        "unboxed": unboxed,
         "ambiguous": ambiguous,
         "found": len(values),
         "found_nonzero": sum(
@@ -413,6 +631,7 @@ def no_boxes():
         "boxes": [],
         "complete": True,
         "missing": [],
+        "unboxed": [],
         "ambiguous": [],
         "found": 0,
         "found_nonzero": 0,

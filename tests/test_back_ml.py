@@ -15,8 +15,8 @@ from vision.back_ml import hybrid
 from vision.back_ml.fields import training_boxes, valid_box_entry
 from vision.back_ml.models import Field
 from vision.back_ml.pipeline import first_number, label_agrees, photo_type
-from vision.common.result import PhotoType
 from vision.common.detector import Detector
+from vision.common.result import PhotoType
 
 sys.path.append(str(Path(__file__).parent.parent / "src" / "training"))
 
@@ -81,6 +81,25 @@ def test_auto_boxes_place_each_value_in_the_first_column():
     assert header[0] == 290
     (table,) = boxes_of(entry, "table")
     assert table[0] <= 10 and table[0] + table[2] >= 425
+
+
+def test_auto_boxes_unlabeled_value_of_a_partial_photo_is_unboxed():
+    # Fully readable: an empty value is a row that isn't printed.
+    entry = autobox.auto_boxes(TABLE, {**LABEL, "added_sugars": None})
+    assert entry["complete"] and not boxes_of(entry, "added_sugars_value")
+    # Partly readable: the cell may be there, unread.
+    partial = {**LABEL, "added_sugars": None, "status": "partial"}
+    entry = autobox.auto_boxes(TABLE, partial)
+    assert not entry["complete"]
+    assert entry["unboxed"] == ["added_sugars"] and entry["missing"] == []
+
+
+def test_auto_boxes_a_table_nothing_anchors_is_unboxed():
+    # Every value zero by the sentence, or empty: no box to grow the table from.
+    empty = {**LABEL, "added_sugars": None, "saturated_fat": None, "sodium": None}
+    entry = autobox.auto_boxes(TABLE, {**empty, "basis": None})
+    assert not entry["complete"] and entry["unboxed"] == ["table"]
+    assert entry["missing"] == []  # nothing for the OCR matching to retry
 
 
 def test_auto_boxes_report_values_not_found():
@@ -169,6 +188,34 @@ def test_first_number_skips_the_portion_in_parentheses():
     assert first_number("1.239mg") == 1239
     assert first_number("Og") == 0
     assert first_number("—") is None
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        # Letters read for digits, inside a number.
+        ("O,5 g", 0.5),
+        ("o,8", 0.8),
+        ("1O mg", 10),
+        ("2O0 mg", 200),
+        ("l5 g", 15),
+        ("I,2g", 1.2),
+        ("0, 5 g", 0.5),
+        # A lone 'O' is 0 only before its unit.
+        ("O mg", 0),
+        ("O", None),
+        # Letters alone are not numbers.
+        ("lo", None),
+        ("ll mg", None),
+        ("Sódio", None),
+        # Unchanged.
+        ("120 mg 6%", 120),
+        ("<0,5 g", 0.5),
+        ("100ml", 100),
+    ],
+)
+def test_first_number_reads_letters_mistaken_for_digits(text, value):
+    assert first_number(text) == value
 
 
 def test_label_check_takes_the_label_nearest_the_cell():
@@ -278,3 +325,176 @@ def test_training_crops_keep_the_boxes_inside():
     assert [b["cls"] for b in inner] == ["table", "sodium_value"]
     assert inner[1]["box"] == [45, 45, 10, 10]
     assert yolo_lines(inner[1:], 110, 110) == ["4 0.454545 0.454545 0.090909 0.090909"]
+
+
+def test_first_number_reads_a_doubled_decimal_separator():
+    assert first_number("1,.8") == 1.8
+    assert first_number("0.,29") == 0.29
+
+
+def test_auto_boxes_skip_a_neighbouring_rows_zero():
+    # Skewed table: the Lactose row's 0 is within the band of the added
+    # sugars label, and comes first; it belongs to Lactose.
+    lines = [
+        line("Açúcares adicionados (g)", 10, 100, 240, 20),
+        line("Lactose (g)", 10, 125, 110, 20),
+        line("0", 290, 114, 12, 20),
+        line("0", 300, 100, 12, 20),
+    ]
+    entry = autobox.auto_boxes(
+        lines, {"added_sugars": 0, "basis": None, "status": "ok"}
+    )
+
+    (box,) = boxes_of(entry, "added_sugars_value")
+    assert box[1] == 100
+
+
+def test_auto_boxes_skip_the_portion_column():
+    # The 100 ml cell is misread as a letter: the first 0 on the row is the
+    # portion's, under the '20 g' header.
+    lines = [
+        line("100 ml", 290, 0, 60, 20),
+        line("20 g", 390, 0, 50, 20),
+        line("Gorduras saturadas (g)", 10, 40, 220, 20),
+        line("u", 300, 40, 12, 20),
+        line("0", 400, 40, 12, 20),
+    ]
+    entry = autobox.auto_boxes(
+        lines, {"saturated_fat": 0, "basis": "100ml", "status": "ok"}
+    )
+
+    assert not boxes_of(entry, "saturated_fat_value")
+    assert entry["missing"] == ["saturated_fat"]
+
+
+def test_value_boxes_get_a_margin():
+    entry = autobox.auto_boxes(TABLE, LABEL)
+
+    (box,) = boxes_of(entry, "sodium_value")
+    assert box[0] == pytest.approx(300 - autobox.VALUE_MARGIN * 20)
+    assert box[2] == pytest.approx(35 + 2 * autobox.VALUE_MARGIN * 20)
+
+
+def test_sentence_box_stops_at_its_period_before_the_footnote():
+    lines = [
+        line("Gorduras saturadas (g)", 10, 100, 220, 20),
+        line("2,4", 300, 100, 30, 20),
+        line("Não contém quantidades significativas de", 10, 140, 400, 20),
+        line("açúcares adicionados e sódio.", 10, 162, 300, 20),
+        line(
+            "*Percentual de valores diários fornecidos pela porção.", 10, 184, 500, 20
+        ),
+    ]
+    label = {
+        "added_sugars": 0,
+        "saturated_fat": 2.4,
+        "sodium": 0,
+        "basis": None,
+        "status": "ok",
+    }
+    entry = autobox.auto_boxes(lines, label)
+
+    (sentence,) = boxes_of(entry, "not_significant_sentence")
+    assert sentence[1] == 140 and sentence[1] + sentence[3] == 182
+
+
+def test_sentence_box_starts_on_the_line_before_signific():
+    lines = [
+        line("Sódio (mg)", 10, 100, 100, 20),
+        line("273", 300, 100, 35, 20),
+        line("Não contém quantidades", 10, 140, 250, 20),
+        line("significativas de açúcares adicionados.", 10, 162, 400, 20),
+    ]
+    entry = autobox.auto_boxes(
+        lines, {"added_sugars": 0, "sodium": 273, "basis": None, "status": "ok"}
+    )
+
+    (sentence,) = boxes_of(entry, "not_significant_sentence")
+    assert sentence[1] == 140 and sentence[1] + sentence[3] == 182
+
+
+def test_training_boxes_leave_out_ambiguous_entries():
+    auto = {
+        "1": {"complete": True, "ambiguous": ["sodium"]},
+        "2": {"complete": True, "ambiguous": []},
+    }
+
+    assert list(training_boxes(auto, {})) == ["2"]
+
+
+def test_auto_boxes_skip_the_vd_column():
+    # The 100 g sodium cell is hidden by glare; the 0 under '%VD*' is the %VD.
+    lines = [
+        line("100 g", 290, 0, 60, 20),
+        line("%VD*", 490, 0, 50, 20),
+        line("Sódio (mg)", 10, 40, 100, 20),
+        line("0", 500, 40, 12, 20),
+    ]
+    entry = autobox.auto_boxes(lines, {"sodium": 0, "basis": "100g", "status": "ok"})
+
+    assert not boxes_of(entry, "sodium_value")
+
+
+# Linear text: 'Por 100 ml (200 ml, %VD*): ...', values after each name.
+LINEAR = [
+    line("Porção: 200 ml (1 copo)", 10, 0, 230, 20),
+    line(
+        "Por 100 ml (200 ml, %VD*): Valor energético 44 kcal (88 kcal, 4%)",
+        10,
+        30,
+        640,
+        20,
+    ),
+    line(
+        "Açúcares adicionados 11 g (22 g, 44%) Gorduras saturadas 0 g (0 g, 0%)",
+        10,
+        60,
+        720,
+        20,
+    ),
+    line("Sódio 41 mg (82 mg, 4%)", 10, 90, 230, 20),
+]
+LINEAR_LABEL = {
+    "added_sugars": 11,
+    "saturated_fat": 0,
+    "sodium": 41,
+    "basis": "100ml",
+    "status": "linear",
+}
+
+
+def test_linear_text_gets_the_header_after_por():
+    entry = autobox.auto_boxes(LINEAR, LINEAR_LABEL)
+
+    assert entry["complete"], entry
+    (header,) = boxes_of(entry, "basis_header")
+    assert header[1] == 30  # 'Por 100 ml', not 'Porção: 200 ml' nor '(200 ml'
+    assert 40 <= header[0] <= 50
+
+
+def test_linear_text_without_its_header_is_incomplete():
+    lines = [LINEAR[0], *LINEAR[2:]]
+    entry = autobox.auto_boxes(lines, LINEAR_LABEL)
+
+    assert not entry["complete"] and entry["missing"] == ["basis_header"]
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("0589m", 589),  # 'Sódio 589 mg' cut on the name's last letter
+        ("041m", 41),
+        ("016m", 16),
+        ("0", 0),
+        ("0,16", 0.16),
+        ("0.5 mg", 0.5),
+        ("105 mg", 105),
+        ("1050", 1050),
+    ],
+)
+def test_sodium_drops_the_names_last_letter_read_as_zero(text, value):
+    assert first_number(text, Nutrient.SODIUM) == pytest.approx(value)
+
+
+def test_other_nutrients_keep_a_lost_decimal_separator():
+    assert first_number("016g", Nutrient.SATURATED_FAT) == pytest.approx(0.16)

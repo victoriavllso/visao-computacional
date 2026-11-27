@@ -6,9 +6,10 @@ applied), turned clockwise by the entry's `rotation` (vision.common.image
 
 Two sources, same entry format:
 
-- automatic: data/detector/back/auto_boxes.jsonl, written by
+- automatic: labels/back_boxes_auto/auto_boxes.jsonl, written by
   src/training/back_boxes.py from the OCR of the photo and the hand-labeled
-  values (not versioned: regenerated on demand);
+  values (versioned so that every machine has them; regenerate and commit
+  after the labels change);
 - checked by hand: labels/back_boxes/*.jsonl (versioned), written by the
   labeling tool's /back-boxes page. A checked entry replaces the automatic
   one of its product.
@@ -17,8 +18,12 @@ Two sources, same entry format:
      "boxes": [{"cls": "sodium_value", "box": [x, y, w, h]}, ...],
      # automatic entries only:
      "complete": true,        # every labeled value got a box (or the
-                              # "não contém" sentence covers it)
+                              # "não contém" sentence covers it), and
+                              # nothing is unboxed
      "missing": ["sodium"],   # labeled values without a box
+     "unboxed": ["table"],    # fields likely in the photo that nothing
+                              # anchors: a partly readable photo's empty
+                              # values, a table with no value or header boxed
      "ambiguous": [],         # values with several equally good boxes
      # checked entries only:
      "status": "ok" | "skip", # skip: leave the photo out of training
@@ -29,7 +34,7 @@ import json
 
 from labeling.labels import load_labels
 from rules.anvisa import Nutrient
-from utils.constants import BACK_BOXES_DIR, DATA_DIR
+from utils.constants import AUTO_BACK_BOXES_FILE, BACK_BOXES_DIR, DATA_DIR
 
 # Order = class id of the detector.
 CLASSES = (
@@ -48,7 +53,7 @@ VALUE_CLASSES = {
 ROTATIONS = (0, 90, 180, 270)
 
 BACK_DETECTOR_DIR = DATA_DIR / "detector" / "back"
-AUTO_BOXES_FILE = BACK_DETECTOR_DIR / "auto_boxes.jsonl"
+AUTO_BOXES_FILE = AUTO_BACK_BOXES_FILE
 BOX_STATUSES = {"ok", "skip"}
 
 
@@ -105,13 +110,19 @@ def load_checked_boxes(directory=BACK_BOXES_DIR):
     return load_labels(directory)
 
 
-def training_boxes(auto=None, checked=None):
+def training_boxes(auto=None, checked=None, ambiguous=False):
     """{code: entry} usable to train: checked entries (not skipped), else
     complete automatic ones. Incomplete automatic entries are left out: a
-    value without its box would teach the detector that it isn't there."""
+    value without its box would teach the detector that it isn't there; so
+    are ambiguous ones (a box that may be on the wrong cell), until checked,
+    unless `ambiguous` (their box is the generator's best guess)."""
     auto = load_auto_boxes() if auto is None else auto
     checked = load_checked_boxes() if checked is None else checked
-    usable = {c: e for c, e in auto.items() if e.get("complete")}
+    usable = {
+        c: e
+        for c, e in auto.items()
+        if e.get("complete") and (ambiguous or not e.get("ambiguous"))
+    }
     for code, entry in checked.items():
         if entry.get("status") == "skip":
             usable.pop(code, None)

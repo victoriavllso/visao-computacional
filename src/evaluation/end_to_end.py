@@ -29,6 +29,7 @@ data/evaluation/latest/e2e_<split>.{csv,md}.
 """
 
 import argparse
+import ast
 import os
 import sys
 import time
@@ -87,9 +88,29 @@ def true_readings(product, back_labels, front_label):
     return pipeline.Readings({}, required, found, photo_type, {})
 
 
+def ml_setting(text):
+    """'NAME=VALUE' → (NAME, value) for --set: a constant of
+    vision/back_ml/pipeline.py; VALUE as a Python literal, else the string."""
+    from vision.back_ml import pipeline as ml_pipeline
+
+    name, _, value = text.partition("=")
+    if not name.isupper() or not hasattr(ml_pipeline, name):
+        raise argparse.ArgumentTypeError(f"no back_ml pipeline constant {name!r}")
+    try:
+        value = ast.literal_eval(value)
+    except (ValueError, SyntaxError):
+        pass
+    return name, value
+
+
 def evaluate_product(args):
     product, back_labels, front_label, options = args
     code = product.code
+    if options.ml_settings:
+        from vision.back_ml import pipeline as ml_pipeline
+
+        for name, value in options.ml_settings.items():
+            setattr(ml_pipeline, name, value)
     if options.back_cv_tag:
         from vision.back_ml.models import fold_models
 
@@ -182,6 +203,15 @@ def parse_args():
     parser.add_argument("--back-cv-tag", default=None)
     parser.add_argument("--back-cls-cv-tag", default=None)
     parser.add_argument("--front-cv-tag", default=None)
+    parser.add_argument(
+        "--set",
+        dest="ml_settings",
+        type=ml_setting,
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="a constant of vision/back_ml/pipeline.py, e.g. LABEL_CHECK=False",
+    )
     return parser.parse_args()
 
 
@@ -196,6 +226,7 @@ def main():
         back_cv_tag=args.back_cv_tag,
         back_cls_cv_tag=args.back_cls_cv_tag,
         front_cv_tag=args.front_cv_tag,
+        ml_settings=dict(args.ml_settings),
     )
     products = pd.read_parquet(FILTER_PAIRS_OUTPUT_FILE)
     products = products[products.split == args.split]

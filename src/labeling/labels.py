@@ -3,7 +3,8 @@ Food Facts values otherwise. Products are matched by barcode.
 
     python src/labeling/labels.py --compact
 
-merges every label file into hand-labeled.jsonl, one entry per barcode."""
+merges the label files of each hand-label folder (back, front, back boxes)
+into its hand-labeled.jsonl, one entry per barcode."""
 
 import argparse
 import json
@@ -14,7 +15,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 
 from rules.anvisa import Basis, NutritionFacts
 from rules.off import facts_from_off
-from utils.constants import BACK_LABELS_DIR
+from utils.constants import BACK_BOXES_DIR, BACK_LABELS_DIR, FRONT_LABELS_DIR
 from utils.logger import Logger
 
 log = Logger("labels")
@@ -75,6 +76,11 @@ def compact_labels(directory=BACK_LABELS_DIR):
     return before, len(labels)
 
 
+# Folders written by the labeling tool. Not labels/back_boxes_auto: generated
+# by `pixi run back-boxes`, with no saved_at to tell the latest entry.
+HAND_LABEL_DIRS = (BACK_LABELS_DIR, FRONT_LABELS_DIR, BACK_BOXES_DIR)
+
+
 def facts_from_label(label) -> NutritionFacts:
     # Empty fields mean the person couldn't read the value: unknown, not a
     # reason to fall back to OFF.
@@ -114,13 +120,18 @@ def main():
     parser.add_argument(
         "--compact",
         action="store_true",
-        help=f"merge all label files into {DEFAULT_LABELER}.jsonl, one entry per barcode",
+        help=f"merge the label files of each folder into {DEFAULT_LABELER}.jsonl, "
+        "one entry per barcode",
     )
     if not parser.parse_args().compact:
         parser.print_help()
         return
-    before, after = compact_labels()
-    log.info(f"{before} lines → {after} labels in {DEFAULT_LABELER}.jsonl")
+    for directory in HAND_LABEL_DIRS:
+        if not directory.exists():
+            continue
+        before, after = compact_labels(directory)
+        name = directory.relative_to(directory.parent.parent)
+        log.info(f"{name}: {before} lines → {after} labels in {DEFAULT_LABELER}.jsonl")
 
 
 if __name__ == "__main__":

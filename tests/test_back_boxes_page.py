@@ -48,6 +48,27 @@ def test_back_boxes_queues():
     assert queues["all"] == [not_sampled, "22", sampled, "11"]
 
 
+def test_back_boxes_queues_without_automatic_entries():
+    """Readable labeled products without an automatic entry are to be boxed by
+    hand (review); old-format or no-table ones have nothing to box."""
+    auto = {"11": auto_entry("11", complete=False, missing=["sodium"])}
+    labels = {
+        "11": {"status": "linear"},
+        "33": {"status": "ok"},
+        "44": {"status": "linear"},
+        "55": {"status": "old_format"},
+        "66": {"status": "no_table"},
+    }
+    dev_codes = ["33", "44", "55", "66", "11", "77"]  # 77: no label
+
+    queues = back_boxes_queues(dev_codes, auto, labels)
+
+    assert queues["review"] == ["33", "44", "11"]
+    assert queues["linear"] == ["44", "11"]
+    assert queues["audit"] == []
+    assert queues["all"] == ["33", "44", "11"]
+
+
 def test_audit_sample_is_about_ten_percent():
     share = sum(in_audit_sample(str(c)) for c in range(10_000)) / 10_000
     assert 0.08 < share < 0.12

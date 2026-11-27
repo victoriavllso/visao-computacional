@@ -77,9 +77,14 @@ TOLERANCE = {
 
 def setting(text):
     """'NAME=VALUE' → (NAME, value) for --set; VALUE as a Python literal,
-    else the string. NAME must be a constant of vision/back/pipeline.py."""
+    else the string. NAME must be a constant of vision/back/pipeline.py, or
+    'ml.NAME' one of vision/back_ml/pipeline.py."""
     name, _, value = text.partition("=")
-    if not name.isupper() or not hasattr(pipeline, name):
+    module = pipeline
+    if name.startswith("ml."):
+        from vision.back_ml import pipeline as module
+    constant = name.removeprefix("ml.")
+    if not constant.isupper() or not hasattr(module, constant):
         raise argparse.ArgumentTypeError(f"no pipeline constant {name!r}")
     try:
         value = ast.literal_eval(value)
@@ -142,7 +147,12 @@ def evaluate_product(args):
     pipeline.RAPIDOCR_MODEL = model
     pipeline.FALLBACK_MODEL = options.fallback_model
     for name, value in options.settings.items():
-        setattr(pipeline, name, value)
+        if name.startswith("ml."):
+            from vision.back_ml import pipeline as ml_pipeline
+
+            setattr(ml_pipeline, name.removeprefix("ml."), value)
+        else:
+            setattr(pipeline, name, value)
     cache = OcrCache(product.code) if use_cache else None
     debug_dir = str(EVAL_DIR.parent / "debug" / str(product.code)) if debug else None
     path = IMAGES_OUTPUT_DIR / "nutrition" / f"{product.code}.jpg"

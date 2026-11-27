@@ -1,3 +1,6 @@
 # Label files only get lines appended: on a merge keep both sides (the most
 # recent label per barcode wins when loading).
 labels/**/*.jsonl merge=union
+# Except the automatic back boxes: rewritten whole by `pixi run back-boxes`,
+# a union would mix two versions. On a conflict, take one side or regenerate.
+labels/back_boxes_auto/*.jsonl -merge

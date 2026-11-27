@@ -57,7 +57,7 @@ pack() {
     say "packing $TARBALL (exit status $status)"
     local paths=("$LOG_DIR")
     local optional=(
-        data/detector/back/auto_boxes.jsonl
+        labels/back_boxes_auto/auto_boxes.jsonl
         "data/detector/back/$TAG"
         data/cache/back_ml
     )

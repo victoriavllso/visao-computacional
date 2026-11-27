@@ -35,7 +35,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 import cv2
 import pandas as pd
 
-from labeling.labels import DEFAULT_LABELER, load_labels
+from labeling.labels import DEFAULT_LABELER, USABLE_STATUSES, load_labels
 from utils.constants import (
     BACK_BOXES_DIR,
     BACK_LABELS_DIR,
@@ -188,18 +188,33 @@ def in_audit_sample(code):
     return int(hashlib.md5(code.encode()).hexdigest(), 16) % 10 == 0
 
 
-def back_boxes_queues(dev_codes, auto):
+def back_boxes_queues(dev_codes, auto, labels=None):
     """{queue: [barcode]} of the /back-boxes page, in the order of dev_codes,
-    over the dev products with an automatic entry:
-    - review: automatic entries incomplete or with an ambiguous value;
-    - audit: a fixed ~10% sample of the others (complete, not ambiguous: the
-      ones used to train unchecked), to measure the automatic boxes'
-      precision;
+    over the dev products with an automatic entry or a readable back label
+    (labels: {code: hand label}; one without an automatic entry, e.g. on a
+    machine that never ran `pixi run back-boxes`, gets its boxes drawn from
+    scratch):
+    - review: automatic entries incomplete or with an ambiguous value, and
+      readable products without one;
+    - linear: the review products labeled as linear text;
+    - audit: a fixed ~10% sample of the complete, unambiguous automatic
+      entries (the ones used to train unchecked), to measure their precision;
     - all: every one."""
-    codes = [c for c in dev_codes if c in auto]
+    labels = labels or {}
+
+    def readable(code):  # a table or linear text with values to box
+        return labels.get(code, {}).get("status") in USABLE_STATUSES
+
+    codes = [c for c in dev_codes if c in auto or readable(c)]
+    review = [c for c in codes if c not in auto or needs_review(auto[c])]
     return {
-        "review": [c for c in codes if needs_review(auto[c])],
-        "audit": [c for c in codes if not needs_review(auto[c]) and in_audit_sample(c)],
+        "review": review,
+        "linear": [c for c in review if labels.get(c, {}).get("status") == "linear"],
+        "audit": [
+            c
+            for c in codes
+            if c in auto and not needs_review(auto[c]) and in_audit_sample(c)
+        ],
         "all": codes,
     }
 
@@ -301,9 +316,10 @@ class Handler(BaseHTTPRequestHandler):
             # Read per request: the automatic boxes can be regenerated, and
             # other people's checked boxes arrive with git pull.
             auto = load_auto_boxes()
-            queues = back_boxes_queues(self.queues.get("dev", []), auto)
+            labels = load_labels()
+            queues = back_boxes_queues(self.queues.get("dev", []), auto, labels)
             items = back_boxes_items(
-                queues.get(name, []), auto, load_checked_boxes(), load_labels()
+                queues.get(name, []), auto, load_checked_boxes(), labels
             )
             return self.send_json(
                 {

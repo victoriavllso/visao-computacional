@@ -44,8 +44,8 @@ from vision.common.image import rotate
 
 log = Logger("train back detector")
 
-DATASET_DIR = BACK_DETECTOR_DIR / "dataset"
-SPLITS_DIR = BACK_DETECTOR_DIR / "splits"
+# Per tag, so that trainings of different tags can run at the same time.
+DATA_DIR = BACK_DETECTOR_DIR / "data"
 RUNS_DIR = BACK_DETECTOR_DIR / "runs"
 # Training images are re-encoded at most this size (enough for imgsz 1280).
 MAX_SIDE = 1600
@@ -57,10 +57,11 @@ SEED = 0
 FINAL_VAL_PHOTOS = 64
 
 
-def dev_entries(limit=None):
+def dev_entries(limit=None, ambiguous=False):
     products = pd.read_parquet(FILTER_PAIRS_OUTPUT_FILE)
     dev = set(products[products.split == "dev"].code)
-    entries = {c: e for c, e in training_boxes().items() if c in dev}
+    boxes = training_boxes(ambiguous=ambiguous)
+    entries = {c: e for c, e in boxes.items() if c in dev}
     if limit:
         codes = sorted(entries)[:limit]
         entries = {c: entries[c] for c in codes}
@@ -99,23 +100,23 @@ def crop_boxes(boxes, x0, y0, x1, y1):
     return out
 
 
-def write_image(name, image, boxes):
+def write_image(dataset, name, image, boxes):
     """images/<name>.jpg (at most MAX_SIDE) and labels/<name>.txt."""
     height, width = image.shape[:2]
-    target = DATASET_DIR / "images" / f"{name}.jpg"
+    target = dataset / "images" / f"{name}.jpg"
     scale = min(MAX_SIDE / max(height, width), 1.0)
     small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     cv2.imwrite(str(target), small, [cv2.IMWRITE_JPEG_QUALITY, 95])
-    (DATASET_DIR / "labels" / f"{name}.txt").write_text(
+    (dataset / "labels" / f"{name}.txt").write_text(
         "\n".join(yolo_lines(boxes, width, height))
     )
     return target
 
 
-def write_dataset(entries):
+def write_dataset(dataset, entries):
     """{code: [image paths]}: the photo and, with a table box, its crop."""
-    (DATASET_DIR / "images").mkdir(parents=True, exist_ok=True)
-    (DATASET_DIR / "labels").mkdir(parents=True, exist_ok=True)
+    (dataset / "images").mkdir(parents=True, exist_ok=True)
+    (dataset / "labels").mkdir(parents=True, exist_ok=True)
     images = {}
     for code, entry in entries.items():
         photo = cv2.imread(str(IMAGES_OUTPUT_DIR / "nutrition" / f"{code}.jpg"))
@@ -124,7 +125,7 @@ def write_dataset(entries):
             log.error(f"{code}: photo size changed since its boxes, skipped")
             continue
         boxes = entry["boxes"]
-        paths = [write_image(code, photo, boxes)]
+        paths = [write_image(dataset, code, photo, boxes)]
         tables = [b for b in boxes if b["cls"] == "table"]
         if tables:
             x, y, w, h = tables[0]["box"]
@@ -134,13 +135,13 @@ def write_dataset(entries):
             crop = photo[y0:y1, x0:x1]
             if crop.size:
                 inner = crop_boxes(boxes, x0, y0, x1, y1)
-                paths.append(write_image(f"{code}_table", crop, inner))
+                paths.append(write_image(dataset, f"{code}_table", crop, inner))
         images[code] = paths
     return images
 
 
-def write_split(name, images, train, held_out):
-    split_dir = SPLITS_DIR / name
+def write_split(splits, name, images, train, held_out):
+    split_dir = splits / name
     split_dir.mkdir(parents=True, exist_ok=True)
     # ultralytics always validates after training. The final model has no
     # held-out photos: a few training photos stand in (its numbers mean
@@ -223,6 +224,11 @@ def parse_args():
     parser.add_argument("--close-mosaic", type=int, default=30)
     parser.add_argument("--cache", default="ram", help="ram, disk or none")
     parser.add_argument("--tag", default="yolo26n_1280")
+    parser.add_argument(
+        "--ambiguous",
+        action="store_true",
+        help="also train on automatic entries with ambiguous boxes",
+    )
     parser.add_argument("--limit", type=int, default=None, help="smoke test")
     parser.add_argument(
         "--install",
@@ -248,8 +254,9 @@ def main():
         install(args)
         return
     spawn_workers()
-    entries = dev_entries(args.limit)
-    images = write_dataset(entries)
+    entries = dev_entries(args.limit, args.ambiguous)
+    images = write_dataset(DATA_DIR / args.tag / "dataset", entries)
+    splits = DATA_DIR / args.tag / "splits"
     positives = sum(bool(e["boxes"]) for c, e in entries.items() if c in images)
     log.info(
         f"{len(images)} dev photos ({positives} with boxes), "
@@ -261,13 +268,13 @@ def main():
     codes = list(images)
     for name in args.folds:
         if name == "all":
-            config = write_split("all", images, codes, [])
+            config = write_split(splits, "all", images, codes, [])
         else:
             k = int(name)
             name = f"fold{k}"
             held_out = [c for c in codes if fold_of(c) == k]
             train_codes = [c for c in codes if fold_of(c) != k]
-            config = write_split(name, images, train_codes, held_out)
+            config = write_split(splits, name, images, train_codes, held_out)
         log.info(f"Training {name}")
         scores = {"args": vars(args), **train(name, config, args)}
         log.info(f"{name}: {scores}")

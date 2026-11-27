@@ -10,7 +10,7 @@ Photos the labels call old format or no table get an entry without boxes
 (90, 270, 180) when the upright reading doesn't place every labeled value,
 and the turn that places most is kept (ties: as it is).
 
-Writes data/detector/back/auto_boxes.jsonl (the whole file, or the entries
+Writes labels/back_boxes_auto/auto_boxes.jsonl (the whole file, or the entries
 of --codes / --limit merged into it) and prints the coverage. The OCR is
 cached in data/cache/back_boxes_ocr/, so changes to the matching rerun in
 seconds. Entries left incomplete or ambiguous are for a person to check in
@@ -150,11 +150,12 @@ def draw(entry, directory):
 
 
 def report(entries):
-    readable = [e for e in entries if e["found"] or e["missing"]]
+    readable = [e for e in entries if e["found"] or e["missing"] or e.get("unboxed")]
     complete = [e for e in readable if e["complete"]]
     clean = [e for e in complete if not e["ambiguous"]]
     classes = Counter(b["cls"] for e in entries for b in e["boxes"])
     missing = Counter(m for e in entries for m in e["missing"])
+    unboxed = Counter(u for e in entries for u in e.get("unboxed", []))
     ambiguous = Counter(a for e in entries for a in e["ambiguous"])
     log.info(f"{len(entries)} photos: {len(entries) - len(readable)} negatives")
     if readable:
@@ -164,7 +165,10 @@ def report(entries):
             f" {len(clean)} ({len(clean) / len(readable):.1%})"
         )
     log.info(f"Boxes: {dict((c, classes[c]) for c in CLASSES)}")
-    log.info(f"Missing: {dict(missing)}; ambiguous: {dict(ambiguous)}")
+    log.info(
+        f"Missing: {dict(missing)}; unboxed: {dict(unboxed)};"
+        f" ambiguous: {dict(ambiguous)}"
+    )
     turned = Counter(e["rotation"] for e in entries if e["rotation"])
     if turned:
         log.info(f"Turned: {dict(turned)}")

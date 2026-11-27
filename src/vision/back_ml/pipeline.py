@@ -49,8 +49,13 @@ NO_TABLE_MIN = 0.5
 # reads lines 48 px tall).
 CELL_PAD = 0.25
 CELL_HEIGHT = 48
-# Check the row's label left of a value cell.
-LABEL_CHECK = True
+# Check the row's label left of a value cell (reading it with the
+# recognizer on a strip as tall as the cell). Off: on dev (out-of-fold,
+# 2026-11-28) the check threw away more right values than wrong rows it
+# stopped, often reading the row above (a sodium cell's label as "Fibras");
+# off, the back's all-three-right went 73.8% -> 79.7% and the app's verdict
+# 70.2% -> 73.2% (violations caught 49 -> 52 of 54, false accusations 7 -> 11).
+LABEL_CHECK = False
 # How far left of a cell its label is looked for without a table box, in
 # cell heights.
 LABEL_REACH = 15
@@ -201,10 +206,48 @@ def recognize(image, box, cache, key):
     return text, score
 
 
-def first_number(text):
+# Letters the recognizer reads for digits ('O,5 g', '1O mg', 'l5 g'). TOKEN
+# cuts a letter off the digits next to it ('O' | ',5'), so they are fixed
+# before tokenizing: in a run that holds a real digit, and a lone 'O' just
+# before its unit ('Og', 'O mg'). Letters alone ('lo', 'll') aren't numbers.
+DIGIT_RUN = re.compile(r"[\dOolI][\dOolI.,]*")
+LONE_ZERO = re.compile(r"(?<![^\W\d_])[Oo](?=\s*m?g\b)")
+# A decimal comma with a space after it: '0, 5 g'.
+SPACED_DECIMAL = re.compile(r"(\d[.,])\s+(?=\d)")
+# A decimal separator read twice: '1,.8', '0.,29'.
+DOUBLE_SEPARATOR = re.compile(r"(?<=\d)[.,]{2,}(?=\d)")
+LETTER_DIGITS = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1"})
+
+
+def fix_digits(text):
+    text = DIGIT_RUN.sub(
+        lambda m: (
+            m.group().translate(LETTER_DIGITS)
+            if any(c.isdigit() for c in m.group())
+            else m.group()
+        ),
+        text,
+    )
+    text = DOUBLE_SEPARATOR.sub(",", text)
+    return SPACED_DECIMAL.sub(r"\1", LONE_ZERO.sub("0", text))
+
+
+# Linear text 'Sódio 41 mg': the crop of the value often starts on the name's
+# last letter, read as a digit ('041m', '0589m'), which would parse as 0.41
+# (a decimal separator lost). Sodium is printed in whole mg or one decimal,
+# never as '0,41' without the comma, so its leading zero there is the letter.
+GLUED_ZERO = re.compile(r"(?<![\d.,])0(?=\d{2,}(?![\d.,]))")
+
+
+def first_number(text, nutrient=None):
+    text = fix_digits(text)
+    if nutrient is Nutrient.SODIUM:
+        text = GLUED_ZERO.sub("", text)
     for match in TOKEN.finditer(text):
         token = match.group()
         if token.startswith(("(", "[")):  # per portion, %VD
+            continue
+        if not any(c.isdigit() for c in token):
             continue
         value = parse_number(token)
         if value is not None:
@@ -249,7 +292,7 @@ def read_value(image, nutrient, fields, table, cache, degrees):
     for cell in cells[:2]:
         key = f"r{degrees}_{cell.x}-{cell.y}-{cell.w}-{cell.h}"
         text, _ = recognize(image, cell.box, cache, key)
-        value = first_number(text)
+        value = first_number(text, nutrient)
         if value is None or not plausible(nutrient, value):
             continue
         if LABEL_CHECK and cell.x > 0:

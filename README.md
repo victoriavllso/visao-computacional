@@ -44,7 +44,7 @@ Everything runs inside the pixi environment, through `pixi run <task>` (tasks in
 | `scripts/server_back_ml.sh` | Server run of the learned back pipeline: boxes, detector, dev evaluations; packs the results into `back_ml_results_<RUN>.tar.gz` |
 | `pixi run eval --split dev --hand-only --back ml\|hybrid --cv-tag <tag>` | Evaluate the learned back pipeline (out-of-fold on dev) |
 | `pixi run label` | Open the hand-labeling tool (see [LABELING.md](LABELING.md)) |
-| `pixi run compact-labels` | Merge the hand label files into one, one entry per product |
+| `pixi run compact-labels` | Merge the hand label files of each folder (back, front, back boxes) into one, one entry per product |
 | `pixi run -e web app` | Open the web app at http://localhost:8000 (see [web/README.md](web/README.md)) |
 
 Typical first-time flow:

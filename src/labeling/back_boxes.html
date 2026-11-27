@@ -155,7 +155,7 @@ async function loadQueue(name) {
     currentCls = CLASSES[0];
     buildControls();
   }
-  message(data.auto_exists ? "" : `Automatic boxes not found: <code>${esc(data.auto_file)}</code>.<br>Run <code>pixi run back-boxes</code> first, then reload this page.`);
+  message(data.auto_exists ? "" : `Automatic boxes not found (<code>${esc(data.auto_file)}</code>): every box is drawn by hand.<br>To start from the automatic ones, run <code>pixi run back-boxes</code> (or copy that file from someone who did) and reload.`);
   items = data.items;
   index = 0;
   next(0);
@@ -241,6 +241,7 @@ function showAuto(item) {
   $("auto").innerHTML = `<table class="ref">
     <tr><td>complete</td><td>${a.complete ? "yes" : `<span class="alert">no</span>`}</td></tr>
     <tr><td>missing</td><td>${list(a.missing)}</td></tr>
+    <tr><td>unboxed</td><td>${list(a.unboxed)}</td></tr>
     <tr><td>ambiguous</td><td>${list(a.ambiguous)}</td></tr>
     <tr><td>rotation</td><td>${a.rotation || 0}°</td></tr></table>`;
 }
