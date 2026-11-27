@@ -119,12 +119,12 @@ Recommended use: only as the phase 0 ceiling reference, or as a tiebreaker in hy
 
 ## 9. Status (2026-11-26)
 
-Implemented on branch `back-ml-pipeline`; **no model trained on real data yet** (no GPU locally). What exists:
+Implemented on branch `back-ml-pipeline`. The photo-type classifier is trained (locally, AMD GPU with ROCm); the detector and all evaluations are for the server. What exists:
 
 | Phase | State | Where |
 | :- | :--- | :--- |
 | 0 | The ERROR_ANALYSIS §8 labels were already re-checked by hand on 2026-11-16 (not edited here). Classical val baseline: to run. | — |
-| 1 | Classifier training + inference written; smoke-tested (1 epoch, CPU) | `src/training/back_classifier.py`, `src/vision/back_ml/models.py` |
+| 1 | Classifier trained, `yolo26n_cls_640`, 5 folds + final. Out of fold: 87.9 / 89.0 / 89.3 / 89.2 / 94.3% (folds 0–4); most no-table and old-format photos come out readable (40/49 and 30/51), so the detector's empty result has to carry that signal | `src/training/back_classifier.py`, `src/vision/back_ml/models.py` |
 | 2 | Automatic boxes written and checked by eye on 40 dev photos (small OCR model: 84% of readable photos complete); review page `/back-boxes` | `src/vision/back_ml/autobox.py`, `src/training/back_boxes.py`, `src/labeling/back_boxes.html` |
 | 3 | Detector training written; smoke-tested (1 epoch, CPU, ONNX export) | `src/training/back_detector.py` |
 | 4 | Reader and assembly; unit tests | `src/vision/back_ml/pipeline.py`, `tests/test_back_ml.py` |
@@ -150,8 +150,11 @@ pixi run back-boxes --workers 32
 #    optional: check the doubtful ones locally (copy data/detector/back/auto_boxes.jsonl
 #    to the same path locally, `pixi run label`, page /back-boxes), commit labels/back_boxes/
 
-# 1 + 3. Models: 5 folds + final each (one GPU)
-pixi run -e detector train-back-classifier --workers 16
+# 1. Classifier: already trained (2026-11-26, local). Copy its models from the
+#    local machine instead of retraining:
+#      rsync -a data/detector/back_cls/yolo26n_cls_640/ <server>:<repo>/data/detector/back_cls/yolo26n_cls_640/
+#    (or retrain: pixi run -e detector train-back-classifier --workers 16)
+# 3. Detector: 5 folds + final (one GPU; 150 epochs at 1280, the long step)
 pixi run -e detector train-back-detector --workers 16
 
 # 5. Dev, out of fold

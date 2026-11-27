@@ -5,3 +5,5 @@ rascunho/
 .pixi/
 # Pretrained weights ultralytics downloads to the working directory.
 /*.pt
+# Pretrained weights ultralytics downloads to weights/.
+/weights/

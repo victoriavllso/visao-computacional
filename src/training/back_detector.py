@@ -34,6 +34,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 import cv2
 import pandas as pd
 
+from training.processes import run_folds_apart, spawn_workers
 from utils.constants import FILTER_PAIRS_OUTPUT_FILE, IMAGES_OUTPUT_DIR
 from utils.logger import Logger
 from vision.back.orient import rotate
@@ -53,6 +54,7 @@ CROP_MARGIN = 0.05
 # A box cut by the crop is kept if this much of it is inside.
 MIN_INSIDE = 0.6
 SEED = 0
+FINAL_VAL_PHOTOS = 64
 
 
 def dev_entries(limit=None):
@@ -140,7 +142,12 @@ def write_dataset(entries):
 def write_split(name, images, train, held_out):
     split_dir = SPLITS_DIR / name
     split_dir.mkdir(parents=True, exist_ok=True)
-    for part, codes in (("train", train), ("val", held_out or train)):
+    # ultralytics always validates after training. The final model has no
+    # held-out photos: a few training photos stand in (its numbers mean
+    # nothing); all of dev would hold GBs of prefetched batches on a 15 GB
+    # machine.
+    val = held_out or sorted(train)[:FINAL_VAL_PHOTOS]
+    for part, codes in (("train", train), ("val", val)):
         paths = [str(p) for c in sorted(codes) for p in images[c]]
         (split_dir / f"{part}.txt").write_text("\n".join(paths) + "\n")
     names = "".join(f"  {i}: {c}\n" for i, c in enumerate(CLASSES))
@@ -227,8 +234,20 @@ def parse_args():
     return args
 
 
+def install(args):
+    if args.install:
+        DETECTOR_PATH.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(BACK_DETECTOR_DIR / args.tag / "all.onnx", DETECTOR_PATH)
+        log.info(f"Final model: {DETECTOR_PATH}")
+
+
 def main():
     args = parse_args()
+    if len(args.folds) > 1:
+        run_folds_apart(args.folds)
+        install(args)
+        return
+    spawn_workers()
     entries = dev_entries(args.limit)
     images = write_dataset(entries)
     positives = sum(bool(e["boxes"]) for c, e in entries.items() if c in images)
@@ -254,10 +273,7 @@ def main():
         log.info(f"{name}: {scores}")
         (run_dir / f"{name}.json").write_text(json.dumps(scores, indent=2))
 
-    if args.install:
-        DETECTOR_PATH.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(run_dir / "all.onnx", DETECTOR_PATH)
-        log.info(f"Final model: {DETECTOR_PATH}")
+    install(args)
 
 
 if __name__ == "__main__":

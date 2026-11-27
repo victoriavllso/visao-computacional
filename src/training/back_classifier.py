@@ -35,6 +35,7 @@ import cv2
 import pandas as pd
 
 from labeling.labels import load_labels
+from training.processes import run_folds_apart, spawn_workers
 from utils.constants import FILTER_PAIRS_OUTPUT_FILE, IMAGES_OUTPUT_DIR
 from utils.logger import Logger
 from vision.back_ml.models import CLASSIFIER_DIR, CLASSIFIER_PATH, TYPES, letterbox
@@ -55,6 +56,7 @@ STATUS_TYPE = {
     "no_table": "no_table",
 }
 MAX_REPEAT = 8
+FINAL_VAL_PHOTOS = 64
 SEED = 0
 
 
@@ -106,7 +108,11 @@ def write_split(name, photos, train, held_out):
                 SQUARES_DIR / f"{code}.jpg",
                 split_dir / "train" / kind / f"{code}{suffix}.jpg",
             )
-    for code in held_out or train:
+    # ultralytics always validates after training. The final model has no
+    # held-out photos: a few training photos stand in (its numbers mean
+    # nothing). All of dev there kept ~2.5 GB of prefetched batches and ran
+    # a 15 GB machine out of memory.
+    for code in held_out or train[:FINAL_VAL_PHOTOS]:
         link(
             SQUARES_DIR / f"{code}.jpg",
             split_dir / "val" / photos[code] / f"{code}.jpg",
@@ -195,8 +201,20 @@ def parse_args():
     return parser.parse_args()
 
 
+def install(args):
+    if args.install:
+        CLASSIFIER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(CLASSIFIER_DIR / args.tag / "all.onnx", CLASSIFIER_PATH)
+        log.info(f"Final model: {CLASSIFIER_PATH}")
+
+
 def main():
     args = parse_args()
+    if len(args.folds) > 1:
+        run_folds_apart(args.folds)
+        install(args)
+        return
+    spawn_workers()
     photos = dev_photos(args.limit)
     write_squares(photos)
     log.info(f"{len(photos)} dev photos: {dict(Counter(photos.values()))}")
@@ -225,10 +243,7 @@ def main():
         log.info(f"{name}: {scores}")
         (run_dir / f"{name}.json").write_text(json.dumps(scores, indent=2))
 
-    if args.install:
-        CLASSIFIER_PATH.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(run_dir / "all.onnx", CLASSIFIER_PATH)
-        log.info(f"Final model: {CLASSIFIER_PATH}")
+    install(args)
 
 
 if __name__ == "__main__":
