@@ -1,7 +1,7 @@
 """The fields the back detector finds, and the files that hold their boxes.
 
 Boxes are on the back photo as cv2.imread loads it (EXIF orientation
-applied), turned clockwise by the entry's `rotation` (vision.back.orient
+applied), turned clockwise by the entry's `rotation` (vision.common.image
 .rotate), in pixels: [x, y, w, h].
 
 Two sources, same entry format:

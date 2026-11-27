@@ -46,7 +46,6 @@ from utils.constants import (
 )
 from utils.logger import Logger
 from vision.back.locate import locate_table
-from vision.back.orient import rotate
 from vision.back_ml.fields import (
     AUTO_BOXES_FILE,
     CLASSES,
@@ -55,6 +54,7 @@ from vision.back_ml.fields import (
     load_checked_boxes,
     valid_box_entry,
 )
+from vision.common.image import rotate
 
 log = Logger("labeling")
 

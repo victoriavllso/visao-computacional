@@ -33,7 +33,7 @@ photo ─► [A] YOLO classifier ─► old_format / no_table ──────
   - The weak spot is telling saturated fat from trans fat, which sit next to each other. The label check in [C] covers that.
   - Training settings: no horizontal flips (as for the front), small rotation and perspective changes, mosaic off or switched off early (a cell's class depends on the label to its left).
   - Training images: full photos plus table crops, so that one model serves both passes.
-- **[C] Reader.** RapidOCR's recognizer only, on each box (padded and upscaled, as the front does with its crops). The existing number parsing in `src/vision/back/parse.py` is reused (decimal comma, thousands separator, `06` → 0.6). Each value gets a confidence: detector score × recognition score.
+- **[C] Reader.** RapidOCR's recognizer only, on each box (padded and upscaled, as the front does with its crops). The existing number parsing (now `src/vision/common/text.py`) is reused (decimal comma, thousands separator, `06` → 0.6). Each value gets a confidence: detector score × recognition score.
 - **[D] Output.** The same `BackResult` as `read_back` (`src/vision/back/pipeline.py`), so the evaluation, rules and web app work unchanged. Plausibility checks: at most 100 g, or 40,000 mg of sodium, per 100 g/ml; low confidence gives unknown.
 
 **Hybrid mode.** Both pipelines run, and each nutrient is settled as follows:
@@ -64,7 +64,7 @@ Back labels have values but no boxes. Boxes are generated automatically:
 
 ## 4. Evaluation rules (the val gap makes these non-negotiable)
 
-- **Train on dev only.** Use the same 5 folds as the front: `fold_of(code)` in `src/vision/front/detector.py`. Every dev number is out-of-fold, and the final model trains on all of dev.
+- **Train on dev only.** Use the same 5 folds as the front: `fold_of(code)` (now in `src/vision/common/detector.py`). Every dev number is out-of-fold, and the final model trains on all of dev.
 - **No model selection on held-out photos.** Fixed epochs, last weights, as the front detector does.
 - **Same metrics as now.** Add `--back classical|ml|hybrid` to `src/evaluation/back.py` and `src/evaluation/end_to_end.py`, plus `--cv-tag` as on the front. Report back all-three right, each nutrient, basis, photo type, false accusations, violations caught and time per photo.
 - **Score the current classical pipeline on val first.** The current code has never been scored on val. Without that baseline, the comparison at the end means nothing.
@@ -125,7 +125,7 @@ Implemented on branch `back-ml-pipeline`. The photo-type classifier is trained (
 | :- | :--- | :--- |
 | 0 | The ERROR_ANALYSIS §8 labels were already re-checked by hand on 2026-11-16 (not edited here). Classical val baseline: to run. | — |
 | 1 | Classifier trained, `yolo26n_cls_640`, 5 folds + final. Out of fold: 87.9 / 89.0 / 89.3 / 89.2 / 94.3% (folds 0–4); most no-table and old-format photos come out readable (40/49 and 30/51), so the detector's empty result has to carry that signal | `src/training/back_classifier.py`, `src/vision/back_ml/models.py` |
-| 2 | Automatic boxes written and checked by eye on 40 dev photos (small OCR model: 84% of readable photos complete); review page `/back-boxes` | `src/vision/back_ml/autobox.py`, `src/training/back_boxes.py`, `src/labeling/back_boxes.html` |
+| 2 | Automatic boxes written and checked by eye on 40 dev photos (small OCR model: 84% of readable photos complete); review page `/back-boxes` | `src/training/autobox.py`, `src/training/back_boxes.py`, `src/labeling/back_boxes.html` |
 | 3 | Detector training written; smoke-tested (1 epoch, CPU, ONNX export) | `src/training/back_detector.py` |
 | 4 | Reader and assembly; unit tests | `src/vision/back_ml/pipeline.py`, `tests/test_back_ml.py` |
 | 5 | `--back ml\|hybrid`, `--cv-tag`, `--cls-cv-tag` in the back evaluation; `--back-method`, `--back-cv-tag` end to end; cache `data/cache/back_ml/` | `src/evaluation/back.py`, `src/evaluation/end_to_end.py` |

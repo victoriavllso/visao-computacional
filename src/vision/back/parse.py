@@ -6,96 +6,20 @@ per-100 g/ml column first among the values.
 """
 
 import re
-import unicodedata
-from dataclasses import dataclass, field
-from difflib import SequenceMatcher
+from dataclasses import dataclass
 
 from rules.anvisa import Basis, Nutrient, NutritionFacts
-
-
-@dataclass(frozen=True)
-class Word:
-    text: str
-    x: int
-    y: int
-    w: int
-    h: int
-    conf: float = 100.0
-
-    @property
-    def cy(self):
-        return self.y + self.h / 2
-
-    @property
-    def right(self):
-        return self.x + self.w
-
-
-@dataclass
-class Reading:
-    facts: NutritionFacts
-    # Row text and value read per nutrient, for debugging.
-    matches: dict = field(default_factory=dict)
-    # Nutrients whose label was found, with or without a value.
-    labels: set = field(default_factory=set)
-    # Where each found label's values start: (x, row center y, text height).
-    value_spans: dict = field(default_factory=dict)
-    headers: list = field(default_factory=list)
-    # Which rule gave each value: "column" ('100 g' column on its row),
-    # "first_right", "column_rows" (column, nearby rows), "near",
-    # "not_significant", "refine"; after combining engines, prefixed with
-    # the engine ("rapidocr:column").
-    sources: dict = field(default_factory=dict)
-    # Amounts of the rows that bound the nutrients' (TOTALS), when read.
-    totals: dict = field(default_factory=dict)
-
-
-# Distinctive words of each label (full and abbreviated: 'Aç. adic.',
-# 'Gord. sat.'), and words that look similar but belong to other rows.
-LABELS = {
-    Nutrient.ADDED_SUGARS: (("adicionados", "adic"), ()),
-    # 'Saturated': English tables printed next to the Brazilian one are per
-    # serving (dev: 'Saturated fat' matched at 0.78, its row's number taken).
-    Nutrient.SATURATED_FAT: (
-        ("saturadas",),
-        ("insaturadas", "monoinsaturadas", "saturated"),
-    ),
-    # 'Sodium': imported products with an English table next to the Portuguese.
-    Nutrient.SODIUM: (("sodio", "sodium"), ()),
-}
-MIN_SIMILARITY = 0.75
-# A unit in parentheses at the end of a label word: 'Sódio(mg)', '(g)' read
-# as '(9)'. Only these are cut: RapidOCR reads the accent of 'Só' as a
-# parenthesis ('S(odio', '(odi (mg)'), and cutting from any '(' left 's'
-# (dev: 17 sodium rows lost, their values on the same row).
-UNIT_SUFFIX = re.compile(
-    r"\(\s*(?:m?g|ml|mi|kcal|kj|ng|mq|µg|mcg|9|6|o|a)?\s*\)?\s*$", re.IGNORECASE
+from vision.common.nutrition import (
+    MIN_SIMILARITY,
+    NOT_SIGNIFICANT,
+    UNIT_SUFFIX,
+    find_label,
+    not_significant,
+    plausible,
+    row_text,
 )
-
-# Letters OCR confuses with digits inside numbers.
-DIGIT_FIXES = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1"})
-# Punctuation OCR attaches to numbers: quotes, bars, stars from dirt or lines.
-NUMBER_JUNK = "()[]{}|:;*.,'\"“”‘’`´~^_-–—!¡"
-NUMBER = re.compile(r"^[<≤]?(\d+(?:[.,]\d+)?)(mg|g|ml)?$")
-# Brazilian tables write decimals with a comma and may group thousands with
-# a dot: "1.180 mg" is 1180 (dev: two sodium values read as 1.18 and 1.047).
-THOUSANDS = re.compile(r"^[1-9]\d{0,2}\.\d{3}$")
-# An integer is never printed with a leading zero: '06' is '0,6' with the
-# comma lost (RapidOCR drops small commas; dev: 0,6 g of saturated fat read
-# as 6).
-LEADING_ZERO = re.compile(r"^0\d+$")
-
-# Physical limits per 100 g/ml: no nutrient weighs more than the food, and
-# pure salt has ~39,000 mg of sodium per 100 g. A larger reading is an OCR
-# error (digits merged, the %VD column), not a value: on dev, 6 of the 21
-# products wrongly called non-compliant came from readings like 477 g of
-# saturated fat or 411,415 mg of sodium.
-MAX_PER_100 = {
-    Nutrient.ADDED_SUGARS: 100.0,
-    Nutrient.SATURATED_FAT: 100.0,
-    Nutrient.SODIUM: 40000.0,
-}
-
+from vision.common.result import Reading
+from vision.common.text import TOKEN, Word, normalize, parse_number, similarity
 
 # Rules beyond the label's own row: the '100 g' column on nearby rows and the
 # nearest number anywhere. On dev their values were right 12-36% of the time
@@ -103,51 +27,6 @@ MAX_PER_100 = {
 # called non-compliant. Off: an unread value is unknown (inconclusive) rather
 # than a guess; false accusations 13 -> 7, violations caught unchanged.
 NEARBY_ROWS = False
-
-
-def plausible(nutrient, value):
-    return 0 <= value <= MAX_PER_100[nutrient]
-
-
-def normalize(text):
-    text = unicodedata.normalize("NFKD", text.lower())
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    return re.sub(r"[^a-z0-9]", "", text)
-
-
-def similarity(a, b):
-    return SequenceMatcher(None, a, b).ratio()
-
-
-def parse_number(text):
-    """'8,7' → 8.7, '367mg' → 367, 'O' → 0; None if not a number."""
-    text = text.replace(" ", "").strip(NUMBER_JUNK)
-    if not text:
-        return None
-
-    match = NUMBER.match(text) or NUMBER.match(text.translate(DIGIT_FIXES))
-    if not match:
-        return None
-    number = match.group(1)
-    if THOUSANDS.match(number):
-        number = number.replace(".", "")
-    elif LEADING_ZERO.match(number):
-        number = "0." + number[1:]
-    return float(number.replace(",", "."))
-
-
-# Tokens of an OCR text line: a parenthesized group, a run of letters, a
-# number with what is glued after it, or other punctuation. Linear text is
-# often read without spaces: 'saturadas4,4g(0,5g,3%)·Sódio 99mg' →
-# 'saturadas', '4,4g', '(0,5g,3%)', 'Sódio', '99mg'.
-TOKEN = re.compile(
-    r"\([^\s()\[\]·•]*\)?"  # '(0,5g,3%)', '(mg)', '(odio' (accent read as '(')
-    r"|\[[^\s()\[\]·•]*\]?"
-    r"|\d[\d.,]*(?:mg|ml|kcal|kj|g|%)?"  # a number and its unit, not the next word
-    r"|[^\W\d_]+"  # letters
-    r"|[^\s\w(\[·•]+",  # other punctuation
-    re.IGNORECASE,
-)
 
 
 def split_word(word):
@@ -229,34 +108,6 @@ def group_rows(words):
             rows.append({"words": [word], "cy": word.cy, "h": word.h})
 
     return [sorted(row["words"], key=lambda w: w.x) for row in rows]
-
-
-def find_label(row, nutrient):
-    """Index of the label's distinctive word in the row, or None."""
-    keys, excluded = LABELS[nutrient]
-
-    for i, word in enumerate(row):
-        # Drop a unit glued to the label, e.g. 'Sódio(mg)'.
-        token = normalize(UNIT_SUFFIX.sub("", word.text))
-        if len(token) < 3:
-            continue
-        # Learned OCR returns whole phrases without spaces:
-        # 'Acucaresadicionados', 'Gordurassaturadas'.
-        if any(e in token for e in excluded):
-            continue
-        if any(len(key) >= 5 and key in token for key in keys):
-            return i
-        # Abbreviations ('adic') only as a prefix: fuzzy, they match short
-        # ingredient words ('dico', dev: total sugars read as added).
-        if any(len(key) < 5 and token.startswith(key) for key in keys):
-            return i
-        score = max(similarity(token, key) for key in keys if len(key) >= 5)
-        if any(similarity(token, e) > score for e in excluded):
-            continue
-        if score >= MIN_SIMILARITY:
-            return i
-
-    return None
 
 
 def is_unit(word):
@@ -414,48 +265,6 @@ def value_in_column(words, label, headers):
         return None
     best = min(candidates, key=lambda w: abs(w.x + w.w / 2 - column.cx))
     return parse_number(best.text)
-
-
-# RDC 429/2020 allows leaving out nutrients in non-significant amounts and
-# declaring them in a sentence: "Não contém quantidades significativas de
-# açúcares adicionados, gorduras saturadas e sódio". Those amounts count as
-# zero. Normalized text (no spaces or accents), as OCR often drops spaces.
-# 'signific', not 'significativ': the word is often cut ('signific
-# adicionados', dev: 1 product). 250 characters of list: the full list of a
-# simplified table ('... carboidratos, açúcares totais, açúcares adicionados,
-# proteínas, gorduras totais, gorduras saturadas, gorduras trans, fibras
-# alimentares e sódio') is ~140 without spaces, and two-column labels mix in
-# other text (dev: 2 products lost sodium at 120); it still ends at
-# '*Percentual'.
-NOT_SIGNIFICANT = "signific"
-NOT_SIGNIFICANT_SPAN = 250  # characters of the nutrient list after it
-NOT_SIGNIFICANT_KEYS = {
-    # 'açúcares' alone covers total and added sugars.
-    Nutrient.ADDED_SUGARS: ("adicionad", "acucar"),
-    # Saturated fat is part of total fat.
-    Nutrient.SATURATED_FAT: ("saturad", "gordurastotais"),
-    Nutrient.SODIUM: ("sodio",),
-}
-
-
-def row_text(row):
-    return normalize(" ".join(word.text for word in row))
-
-
-def not_significant(rows):
-    """Nutrients declared as 'não contém quantidades significativas'."""
-    text = "".join(row_text(row) for row in rows)
-    found = set()
-    start = text.find(NOT_SIGNIFICANT)
-    while start >= 0:
-        listed = text[start : start + NOT_SIGNIFICANT_SPAN]
-        # The list ends at the next sentence, e.g. '*Percentual de valores'.
-        listed = listed.split("percentual")[0]
-        for nutrient, keys in NOT_SIGNIFICANT_KEYS.items():
-            if any(key in listed for key in keys):
-                found.add(nutrient)
-        start = text.find(NOT_SIGNIFICANT, start + 1)
-    return found
 
 
 # Rows whose amounts bound a nutrient's: saturated fat is part of the total

@@ -18,7 +18,7 @@ import numpy as np
 
 from utils.constants import DATA_DIR, PROJECT_ROOT
 from vision.back_ml.fields import BACK_DETECTOR_DIR, CLASSES
-from vision.front.detector import Detector, fold_of
+from vision.common.detector import Detector, fold_of
 
 DETECTOR_PATH = PROJECT_ROOT / "models" / "back_detector.onnx"
 CLASSIFIER_PATH = PROJECT_ROOT / "models" / "back_classifier.onnx"

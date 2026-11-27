@@ -1,6 +1,7 @@
 import pytest
 
-from vision.back.classify import Features, PhotoType, classify
+from vision.back.classify import classify
+from vision.common.result import Features, PhotoType
 
 
 def make(**overrides):

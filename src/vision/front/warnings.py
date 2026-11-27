@@ -27,8 +27,8 @@ from pathlib import Path
 import cv2
 
 from rules.anvisa import Nutrient
-from vision.back.ocr import read_words_rapidocr
-from vision.back.parse import Word, normalize, similarity
+from vision.common.ocr import read_words_rapidocr
+from vision.common.text import Word, normalize, similarity
 
 ANCHOR = "altoem"
 # Imported products may carry the Spanish warning ("ALTO EN AZÚCARES /

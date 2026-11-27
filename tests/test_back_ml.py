@@ -10,12 +10,13 @@ import numpy as np
 import pytest
 
 from rules.anvisa import Nutrient
-from vision.back.classify import PhotoType
-from vision.back_ml import autobox, hybrid
+from training import autobox
+from vision.back_ml import hybrid
 from vision.back_ml.fields import training_boxes, valid_box_entry
 from vision.back_ml.models import Field
 from vision.back_ml.pipeline import first_number, label_agrees, photo_type
-from vision.front.detector import Detector
+from vision.common.result import PhotoType
+from vision.common.detector import Detector
 
 sys.path.append(str(Path(__file__).parent.parent / "src" / "training"))
 

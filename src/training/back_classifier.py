@@ -39,7 +39,7 @@ from training.processes import run_folds_apart, spawn_workers
 from utils.constants import FILTER_PAIRS_OUTPUT_FILE, IMAGES_OUTPUT_DIR
 from utils.logger import Logger
 from vision.back_ml.models import CLASSIFIER_DIR, CLASSIFIER_PATH, TYPES, letterbox
-from vision.front.detector import FOLDS, fold_of
+from vision.common.detector import FOLDS, fold_of
 
 log = Logger("train back classifier")
 

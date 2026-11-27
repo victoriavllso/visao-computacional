@@ -24,8 +24,7 @@ pipeline's.
 from dataclasses import replace
 
 from rules.anvisa import Nutrient, NutritionFacts
-from vision.back.classify import PhotoType
-from vision.back.parse import Reading
+from vision.common.result import PhotoType, Reading
 
 VALUE_RULE = "unknown"
 TYPE_RULE = "either_old"

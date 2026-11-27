@@ -1,7 +1,8 @@
 import pytest
 
 from rules.anvisa import Basis, Nutrient
-from vision.back.parse import Word, group_rows, parse_number, parse_table
+from vision.back.parse import group_rows, parse_table
+from vision.common.text import Word, parse_number
 
 
 def row(y, *cells, h=20):

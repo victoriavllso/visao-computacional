@@ -39,7 +39,8 @@ from utils.constants import (
     IMAGES_OUTPUT_DIR,
 )
 from utils.logger import Logger
-from vision.front.detector import DETECTOR_DIR, FOLDS, MODEL_PATH, fold_of
+from vision.common.detector import FOLDS, fold_of
+from vision.front.detector import DETECTOR_DIR, MODEL_PATH
 
 log = Logger("train detector")
 

@@ -24,18 +24,10 @@ from dataclasses import dataclass
 
 from rules.anvisa import Nutrient
 from vision.back.classify import NUTRITION_WORDS
-from vision.back.parse import (
-    NOT_SIGNIFICANT,
-    TOKEN,
-    Word,
-    find_label,
-    is_unit,
-    normalize,
-    not_significant,
-    parse_number,
-    split_glued,
-)
+from vision.back.parse import is_unit, split_glued
 from vision.back_ml.fields import VALUE_CLASSES
+from vision.common.nutrition import NOT_SIGNIFICANT, find_label, not_significant
+from vision.common.text import TOKEN, Word, normalize, parse_number
 
 # A value is on its label's line when its center is within this many line
 # heights of the line through the label (curved packages sag).
@@ -95,7 +87,7 @@ class Token:
 
 
 def split_quad(text, quad, line):
-    """Tokens of a word (parse.TOKEN, then a label with its value glued on),
+    """Tokens of a word (text.TOKEN, then a label with its value glued on),
     each on its share of the word's box by character count (RapidOCR gives
     word boxes, not character boxes)."""
     p0, p1, p2, p3 = quad

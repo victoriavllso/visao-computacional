@@ -24,7 +24,7 @@ classifier), so dev scores are out-of-fold; without it, the installed models
 (models/back_*.onnx) or --detector / --classifier.
 
 --ocr-cache reads the OCR results stored in data/cache/back_ocr/ and stores
-the missing ones (vision/back/cache.py): rule changes after the OCR are then
+the missing ones (vision/common/cache.py): rule changes after the OCR are then
 scored without running it again (times are then meaningless).
 """
 
@@ -53,10 +53,11 @@ from rules.anvisa import Nutrient, NutritionFacts, assess
 from utils.constants import DATA_DIR, FILTER_PAIRS_OUTPUT_FILE, IMAGES_OUTPUT_DIR
 from utils.logger import Logger
 from vision.back import pipeline
-from vision.back.cache import OcrCache
-from vision.back.ocr import fetch_models
-from vision.back.classify import STATUS_TYPES, PhotoType
+from vision.back.classify import STATUS_TYPES
 from vision.back.pipeline import read_back
+from vision.common.cache import OcrCache
+from vision.common.ocr import fetch_models
+from vision.common.result import PhotoType
 
 log = Logger("eval back")
 

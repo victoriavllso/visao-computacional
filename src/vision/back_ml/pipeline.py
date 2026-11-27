@@ -6,11 +6,11 @@
           ─► each value cell: RapidOCR recognition → number
              (the row's label, left of the cell, must be the nutrient's)
           ─► '100 g' / '100 ml' header → basis; "não contém" sentence → 0
-          ─► BackResult, as vision.back.pipeline.read_back returns
+          ─► BackResult, as the classical read_back returns
 
     read_back_ml(image, detector_path=None, classifier_path=None, cache=None)
 
-`cache`: an OcrCache (vision/back/cache.py) of data/cache/back_ml/, keyed by
+`cache`: an OcrCache (vision/common/cache.py) of data/cache/back_ml/, keyed by
 model, so rule changes rerun without the models.
 """
 
@@ -22,24 +22,14 @@ import cv2
 
 from rules.anvisa import Basis, Nutrient, NutritionFacts
 from utils.constants import DATA_DIR
-from vision.back.classify import Features, PhotoType
-from vision.back.ocr import _limit_onnx_threads, rapidocr_lines
-from vision.back.orient import rotate
-from vision.back.parse import (
-    TOKEN,
-    Reading,
-    Word,
-    find_label,
-    normalize,
-    not_significant,
-    parse_number,
-    plausible,
-    similarity,
-)
-from vision.back.pipeline import BackResult
 from vision.back_ml import models
 from vision.back_ml.fields import VALUE_CLASSES
 from vision.back_ml.models import Field
+from vision.common.image import rotate
+from vision.common.nutrition import find_label, not_significant, plausible
+from vision.common.ocr import limit_onnx_threads, rapidocr_lines
+from vision.common.result import BackResult, Features, PhotoType, Reading
+from vision.common.text import TOKEN, Word, normalize, parse_number, similarity
 
 CACHE_DIR = DATA_DIR / "cache" / "back_ml"
 # Boxes below this score are ignored. Low on purpose: the reading and the
@@ -96,7 +86,7 @@ def recognizer():
 
         from rapidocr import RapidOCR
 
-        _limit_onnx_threads()
+        limit_onnx_threads()
         _recognizer = RapidOCR()
         logging.getLogger("RapidOCR").setLevel(logging.ERROR)
     return _recognizer

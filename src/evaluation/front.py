@@ -53,16 +53,10 @@ from utils.constants import (
     IMAGES_OUTPUT_DIR,
 )
 from utils.logger import Logger
-from vision.back.ocr import read_words_rapidocr
-from vision.back.parse import Word
-from vision.front.detector import (
-    DETECTOR_DIR,
-    MIN_SCORE,
-    MODEL_PATH,
-    Box,
-    detect_panels,
-    fold_of,
-)
+from vision.common.detector import Box, fold_of
+from vision.common.ocr import read_words_rapidocr
+from vision.common.text import Word
+from vision.front.detector import DETECTOR_DIR, MIN_SCORE, MODEL_PATH, detect_panels
 from vision.front.warnings import (
     CROP_MARGIN,
     CROP_MIN_SIDE,

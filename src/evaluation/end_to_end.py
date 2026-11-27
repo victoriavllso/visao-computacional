@@ -54,7 +54,7 @@ from utils.constants import (
 )
 from utils.logger import Logger
 from vision.back import pipeline as back_pipeline
-from vision.back.ocr import fetch_models
+from vision.common.ocr import fetch_models
 
 log = Logger("eval e2e")
 

@@ -1,6 +1,6 @@
 """Make the back detector's training boxes automatically: RapidOCR reads
 each dev back photo whole, with a box per word, and the hand-labeled values
-are matched with the words (vision/back_ml/autobox.py).
+are matched with the words (training/autobox.py).
 
     pixi run back-boxes [--split dev] [--limit N] [--workers 32]
         [--model medium] [--codes 789... ...] [--draw data/debug/back_boxes]
@@ -36,11 +36,11 @@ from tqdm import tqdm
 from labeling.labels import USABLE_STATUSES, load_labels
 from utils.constants import DATA_DIR, FILTER_PAIRS_OUTPUT_FILE, IMAGES_OUTPUT_DIR
 from utils.logger import Logger
-from vision.back.cache import OcrCache
-from vision.back.ocr import _engine, fetch_models
-from vision.back.orient import rotate
-from vision.back_ml.autobox import auto_boxes, no_boxes
+from training.autobox import auto_boxes, no_boxes
 from vision.back_ml.fields import AUTO_BOXES_FILE, CLASSES, load_auto_boxes
+from vision.common.cache import OcrCache
+from vision.common.image import rotate
+from vision.common.ocr import fetch_models, rapidocr_engine
 
 log = Logger("back boxes")
 
@@ -60,7 +60,7 @@ COLORS = {
 def word_lines(image, model):
     """RapidOCR's lines with their word boxes, as plain lists (cacheable):
     [[quad, text, score, [[word, score, quad], ...]], ...]."""
-    output = _engine(model)(image, return_word_box=True)
+    output = rapidocr_engine(model)(image, return_word_box=True)
     if output.boxes is None:
         return []
     words = output.word_results or [()] * len(output.txts)

@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 
 from rules.anvisa import Nutrient
-from vision.back.parse import Word
-from vision.front.detector import Box, Detector, fold_of
+from vision.common.detector import Box, Detector, fold_of
+from vision.common.text import Word
 from vision.front.warnings import (
     contains,
     crop_panel,

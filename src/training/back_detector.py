@@ -3,7 +3,7 @@
 and export it to ONNX for vision/back_ml.
 
 Same protocol as the front detector (front_detector.py): only dev photos
-train it; dev is split into FOLDS folds by barcode (vision.front.detector
+train it; dev is split into FOLDS folds by barcode (vision.common.detector
 .fold_of), the model of fold k trains on the other folds and is scored on
 fold k, so every dev photo gets a prediction from a model that didn't see
 it; the final model ("all") trains on all of dev and is the one used on
@@ -37,10 +37,10 @@ import pandas as pd
 from training.processes import run_folds_apart, spawn_workers
 from utils.constants import FILTER_PAIRS_OUTPUT_FILE, IMAGES_OUTPUT_DIR
 from utils.logger import Logger
-from vision.back.orient import rotate
 from vision.back_ml.fields import BACK_DETECTOR_DIR, CLASSES, training_boxes
 from vision.back_ml.models import DETECTOR_PATH
-from vision.front.detector import FOLDS, fold_of
+from vision.common.detector import FOLDS, fold_of
+from vision.common.image import rotate
 
 log = Logger("train back detector")
 
