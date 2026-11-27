@@ -7,3 +7,5 @@ rascunho/
 /*.pt
 # Pretrained weights ultralytics downloads to weights/.
 /weights/
+# Result packs of scripts/server_back_ml.sh.
+/back_ml_results_*.tar.gz

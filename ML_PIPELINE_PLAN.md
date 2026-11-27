@@ -139,35 +139,33 @@ Deviations from the plan above:
 
 ## 10. Running it (UFSC server)
 
+`scripts/server_back_ml.sh` runs every step below and packs what is needed locally into `back_ml_results_<RUN>.tar.gz` at the project root (step logs, `auto_boxes.jsonl`, the detector's models, held-out scores and training curves, this run's evaluation folders, `data/cache/back_ml/`). Run it inside tmux; to resume after a stop, run it again with the same `RUN=<id>` (finished steps and trained folds are skipped). Settings and details at the top of the script.
+
 ```bash
-git fetch && git checkout back-ml-pipeline && pixi install && pixi install -e detector
+git fetch && git checkout back-ml-pipeline && git pull
+scripts/server_back_ml.sh            # or: CACHE=disk WORKERS=16 scripts/server_back_ml.sh
+```
 
+The steps it runs:
+
+```bash
+pixi install && pixi install -e detector
+# 1. Classifier: trained on 2026-11-26 (local ROCm GPU), versioned in
+#    models/back_cls/yolo26n_cls_640/ and copied to data/detector/back_cls/.
 # 0. Classical baseline on val, once (the current code was never scored on val)
-pixi run eval --split val --hand-only --workers 32 --tag classical_baseline
-
-# 2. Automatic boxes (whole-photo RapidOCR, medium model; minutes)
+pixi run eval --split val --hand-only --workers 32 --tag <RUN>_val_classical
+# 2. Automatic boxes (whole-photo RapidOCR, medium model)
 pixi run back-boxes --workers 32
-#    optional: check the doubtful ones locally (copy data/detector/back/auto_boxes.jsonl
-#    to the same path locally, `pixi run label`, page /back-boxes), commit labels/back_boxes/
-
-# 1. Classifier: already trained (2026-11-26, local). Copy its models from the
-#    local machine instead of retraining:
-#      rsync -a data/detector/back_cls/yolo26n_cls_640/ <server>:<repo>/data/detector/back_cls/yolo26n_cls_640/
-#    (or retrain: pixi run -e detector train-back-classifier --workers 16)
 # 3. Detector: 5 folds + final (one GPU; 150 epochs at 1280, the long step)
-pixi run -e detector train-back-detector --workers 16
-
-# 5. Dev, out of fold
+pixi run -e detector train-back-detector --workers 16 --cache ram
+# 5. Dev, out of fold: ml, hybrid with each value rule, end to end
 pixi run eval --split dev --hand-only --workers 32 --ocr-cache \
     --back ml --cv-tag yolo26n_1280 --cls-cv-tag yolo26n_cls_640
-for rule in unknown confident classical ml; do
-  pixi run eval --split dev --hand-only --workers 32 --ocr-cache \
-      --back hybrid --cv-tag yolo26n_1280 --cls-cv-tag yolo26n_cls_640 --value-rule $rule
-done
+pixi run eval ... --back hybrid --value-rule unknown|confident|classical|ml
 pixi run eval-e2e --split dev --workers 32 --back-method hybrid \
     --back-cv-tag yolo26n_1280 --back-cls-cv-tag yolo26n_cls_640
 ```
 
-To bring back: the terminal summary of `back-boxes`; `data/detector/back/auto_boxes.jsonl`; `data/detector/back/yolo26n_1280/*.json` and `data/detector/back_cls/yolo26n_cls_640/*.json` (held-out scores); the `.md` and `.csv` reports linked from `data/evaluation/latest/` (`back_val.*`, `back_dev_ml.*`, `back_dev_hybrid.*`, `e2e_dev_hybrid.*`, each hybrid run's own folder); and `data/cache/back_ml/` (tar), so rule changes can be scored locally.
+Optional, before step 3: check the doubtful automatic boxes locally (page `/back-boxes`, queue `review`), commit `labels/back_boxes/`, pull on the server.
 
-Val (phase 7) only after the rules are fixed on dev: `pixi run -e detector train-back-detector --folds all --install` (and the classifier), then `pixi run eval --split val --hand-only --back ml|hybrid` and `pixi run eval-e2e --split val --back-method hybrid`, once.
+Val (phase 7) only after the rules are fixed on dev: `pixi run -e detector train-back-detector --folds all --install` and `cp models/back_cls/yolo26n_cls_640/all.onnx models/back_classifier.onnx`, then `pixi run eval --split val --hand-only --back ml|hybrid` and `pixi run eval-e2e --split val --back-method hybrid`, once.
