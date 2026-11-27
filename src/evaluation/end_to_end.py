@@ -10,13 +10,18 @@ sides; fronts labeled "not the front" are left out, "unreadable" ones give
 an unknown front (inconclusive truth).
 
     python src/evaluation/end_to_end.py --split dev [--limit 100]
-        [--front-method yolo|ocr] [--tag name] [--workers 32]
+        [--front-method locate|yolo|ocr] [--tag name] [--workers 32]
         [--back-method classical|ml|hybrid] [--back-cv-tag TAG]
-        [--back-cls-cv-tag TAG]
+        [--back-cls-cv-tag TAG] [--front-cv-tag TAG]
 
---back-method picks the back pipeline (the app's APP_BACK_METHOD). With
+--back-method picks the back pipeline (the app's APP_BACK_METHOD); the front
+follows it as in the app (classical: the classical locator + OCR of its
+crops; ml, hybrid: YOLO + OCR) unless
+--front-method forces one. With
 --back-cv-tag, each dev product is read by the learned back models of the
-fold that didn't train on it (see evaluation/back.py --cv-tag).
+fold that didn't train on it (see evaluation/back.py --cv-tag); with
+--front-cv-tag, by the front detector's (data/detector/<tag>/fold<k>.onnx,
+see evaluation/front.py --cv-tag).
 
 Writes a CSV per product and a Markdown report to
 data/evaluation/e2e_<split>_<timestamp>_<tag>/, linked from
@@ -93,6 +98,13 @@ def evaluate_product(args):
         )
         # No classifier folds: none (the installed one trained on dev).
         pipeline.BACK_ML_MODELS = (detector, classifier or False)
+    if options.front_cv_tag:
+        from vision.common.detector import fold_of
+        from vision.front.detector import DETECTOR_DIR
+
+        pipeline.FRONT_MODEL = (
+            DETECTOR_DIR / options.front_cv_tag / f"fold{fold_of(code)}.onnx"
+        )
     truth, _ = pipeline.summarize(true_readings(product, back_labels, front_label))
     row = {"code": code, "truth": truth, "error": None}
     start = time.perf_counter()
@@ -125,7 +137,8 @@ def report(results, args, elapsed):
         "# End-to-end Evaluation Report",
         "",
         f"**Run:** {datetime.now():%Y-%m-%d %H:%M} | **Split:** `{args.split}` | "
-        f"**Front:** `{pipeline.front_method()}` | "
+        f"**Front:** `{pipeline.front_method()}`"
+        f"{f' (folds `{args.front_cv_tag}`)' if args.front_cv_tag else ''} | "
         f"**Back:** `{pipeline.back_method()}`"
         f"{f' (folds `{args.back_cv_tag}`)' if args.back_cv_tag else ''} | "
         f"**Products:** {len(results)} | "
@@ -158,7 +171,9 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--split", default="dev", choices=["dev", "val"])
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--front-method", choices=["yolo", "ocr"], default=None)
+    parser.add_argument(
+        "--front-method", choices=["locate", "yolo", "ocr"], default=None
+    )
     parser.add_argument("--tag", default="app")
     parser.add_argument("--workers", type=int, default=os.cpu_count())
     parser.add_argument(
@@ -166,6 +181,7 @@ def parse_args():
     )
     parser.add_argument("--back-cv-tag", default=None)
     parser.add_argument("--back-cls-cv-tag", default=None)
+    parser.add_argument("--front-cv-tag", default=None)
     return parser.parse_args()
 
 
@@ -177,7 +193,9 @@ def main():
     if args.back_method:
         os.environ["APP_BACK_METHOD"] = args.back_method
     options = SimpleNamespace(
-        back_cv_tag=args.back_cv_tag, back_cls_cv_tag=args.back_cls_cv_tag
+        back_cv_tag=args.back_cv_tag,
+        back_cls_cv_tag=args.back_cls_cv_tag,
+        front_cv_tag=args.front_cv_tag,
     )
     products = pd.read_parquet(FILTER_PAIRS_OUTPUT_FILE)
     products = products[products.split == args.split]
@@ -198,7 +216,7 @@ def main():
     log.info(f"{len(tasks)} {args.split} products with both photos labeled")
 
     # RapidOCR loads its models on first use, downloading them: once here,
-    # not in every worker at once (vision/back/ocr.py, fetch_models).
+    # not in every worker at once (vision/common/ocr.py, fetch_models).
     models = {back_pipeline.RAPIDOCR_MODEL, back_pipeline.FALLBACK_MODEL} - {None}
     with ProcessPoolExecutor(1) as pool:
         for model in sorted(models):

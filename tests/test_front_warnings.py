@@ -9,6 +9,7 @@ from vision.front.warnings import (
     crop_panel,
     find_warnings,
     find_warnings_in_panels,
+    purity,
 )
 
 
@@ -72,6 +73,25 @@ def test_panel_crops():
     assert found(result) == {Nutrient.ADDED_SUGARS, Nutrient.SATURATED_FAT}
     anchored = find_warnings_in_panels([sugar, fat], rule="anchor")
     assert found(anchored) == {Nutrient.ADDED_SUGARS}
+
+
+def test_crops_of_other_text_do_not_count_with_purity():
+    panel = [line("ALTO EM", 0, 0), line("GORDURA SATURADA", 0, 50)]
+    table = [
+        line("Gorduras saturadas (g)", 0, 0),
+        line("3,1", 300, 0),
+        line("Açúcares adicionados (g)", 0, 50),
+        line("12", 300, 50),
+    ]
+    brand = [line("TRADICIONAL", 0, 0)]
+    assert purity(panel) == 1.0
+    assert purity(table) < 0.5 and purity(brand) < 0.5
+    assert found(find_warnings_in_panels([table, brand])) == {
+        Nutrient.ADDED_SUGARS,
+        Nutrient.SATURATED_FAT,
+    }
+    pure = find_warnings_in_panels([panel, table, brand], min_purity=0.5)
+    assert found(pure) == {Nutrient.SATURATED_FAT}
 
 
 def test_spanish_panel_is_not_a_warning():

@@ -358,25 +358,27 @@ Tried and dropped (all on full dev, relative to the step they were tested on):
 ```python
 from vision.front.warnings import read_front
 
-result = read_front("front.jpg", method="yolo")  # or method="ocr"
+result = read_front("front.jpg", method="yolo")  # or "locate", "ocr"
 result.warnings   # {Nutrient.ADDED_SUGARS: True, Nutrient.SATURATED_FAT: False, ...}
-result.boxes      # panels found by the detector ("yolo")
+result.boxes      # panels found by the detector ("yolo") or the locator ("locate")
 ```
 
 ```
 "ocr"   photo ─► RapidOCR (whole photo) ─► "ALTO EM" anchor ─► lines near it, same text size ─► nutrient words
 "yolo"  photo ─► YOLO (panel boxes) ─► crop + margin, upscale ─► RapidOCR (crop) ─► nutrient words
+"locate" photo ─► thresholds + contours (2 panel candidates) ─► crop, shrunk to 1/3 ─► RapidOCR ─► purity ─► nutrient words
 ```
 
 - **OCR** (`warnings.py`): RapidOCR reads the whole photo; a line reading "ALTO EM" (fuzzy) is the anchor, and the lines near it with about its text height are the panel (ingredients and claims elsewhere are in other sizes). Each nutrient is any word of its phrase (*adicionad* / *açúcar*, *saturad* / *gordura*, *sódio*), matched with tolerance for OCR errors (similarity ≥ 0.8). Panels with Spanish words (*grasa*, *azúcares*, *calorías*: imported products with the Spanish warning) don't count.
 - **YOLO + OCR** (`detector.py` + `warnings.py`): a YOLO26 nano detector, trained on the hand-drawn panel boxes, finds the panels (one class; one box per panel, not per nutrient); RapidOCR reads each crop (15% margin, short side scaled up to ≥ 480 px), and the nutrients are matched in the crops' text. Inside a detected panel the only words are "ALTO EM" and the nutrients, so the match is looser (similarity ≥ 0.7) and "ALTO EM" doesn't have to be read. The detector runs on ONNX Runtime (already used by the OCR), so the default environment runs it; ultralytics and torch are only needed to train it.
+- **Locator + OCR** (`locate.py` + `warnings.py`, no trained model; the app's front with the classical back): the panel's fixed design is found with thresholds and contours. Brightness is stretched to the photo's range and thresholded at five levels; a candidate is a white or dark component whose hull is close to a rectangle of panel shape (any rotation, vertical panels too), with letter-sized components of the other tone inside; a white cell and a dark block side by side are merged. The 2 best candidates are cropped (as for YOLO), shrunk to a third and read by RapidOCR without its detector's upscaling (`small_native`). A crop counts only if at least half its letters are panel words (*alto*, *em*, *açúcar*, *adicionado*, *gordura*, *saturada*, *sódio*; plurals and digits don't count): the "purity" rule, which drops nutrition tables and claims.
 
-Why a detector, against the classical-first rule of the project: most of the whole-photo OCR's misses are panels where "ALTO EM" isn't read (small or tilted panels; RapidOCR shrinks photos to 2,000 px on the long side, so a small panel's text gets too small), and a crop of the panel at full resolution fixes that. The panel has a fixed design and its boxes were cheap to label (268 products), the best case for a detector. A classical locator of the black panel (threshold + contours + aspect ratio) wasn't tried in this round; it is the natural comparison to add.
+Why a detector, against the classical-first rule of the project: most of the whole-photo OCR's misses are panels where "ALTO EM" isn't read (small or tilted panels; RapidOCR shrinks photos to 2,000 px on the long side, so a small panel's text gets too small), and a crop of the panel at full resolution fixes that. The panel has a fixed design and its boxes were cheap to label (268 products), the best case for a detector. A classical locator was added afterwards as that comparison (results below): it gets close at a fraction of the whole-photo OCR's time, but misses more panels than the detector.
 
 **Evaluation** against the front hand labels (see [LABELING.md](LABELING.md), section 3b): scores count the photos labeled "front of the package" (`ok`), whatever they show (no masking); photos whose warning can't be read (`unreadable`) are reported apart, and photos that aren't the front are left out.
 
 ```bash
-pixi run eval-front --split dev [--method ocr|yolo] [--workers 32] [--limit N] [--no-cache]
+pixi run eval-front --split dev [--method ocr|yolo|locate] [--workers 32] [--limit N] [--no-cache]
 ```
 
 Results go to `data/evaluation/front_<split>_<timestamp>_<tag>/` (CSV per product + Markdown report), linked from `data/evaluation/latest/front_<split>.{csv,md}` (`front_<split>_yolo.*` for YOLO). The OCR lines are cached in `data/cache/front_ocr/` and the detector boxes + crop lines in `data/cache/front_yolo/`, so rule variants are scored on the same reading; `--no-cache` reruns them (to time them). The YOLO report adds the detector's box metrics (IoU 0.5 against the labeled boxes), and every report the time per photo.
@@ -431,6 +433,20 @@ Detector, out of fold (494 photos, 134 labeled boxes; ultralytics' mAP@0.5 per h
 | **0.1** (used) | 95.3% | 94.8% | 92.0% | 95.5% | 1.4% |
 | 0.25 | 95.3% | 94.0% | 96.2% | 94.8% | 0.8% |
 | 0.5 | 95.3% | 93.3% | 99.2% | 93.3% | 0.3% |
+
+**Classical locator** (dev, `--method locate`; not yet scored on val). Variants: `locate` the crops alone (the app's), `locate+ocr` also the whole-photo OCR (a warning found by either). Box recall at IoU 0.5: 77% (the detector 95%); candidates on 76% of photos without a panel (the purity rule makes them harmless).
+
+| | All three right | Photos with a warning | Time per photo, median |
+| :--- | ---: | ---: | ---: |
+| `locate`, 6 crops, full size, default engine | 95.7% | | 12.7 s |
+| `locate`, 2 crops, full size, default engine | 94.9% | | 6.7 s |
+| `locate`, 2 crops, full size, `small_native` | 95.1% | 82.3% | 2.13 s |
+| `locate`, crops at 1/2 | 95.1% | 82.3% | 0.69 s |
+| **`locate`, crops at 1/3** (used) | **94.9%** | **82.3%** | **0.45 s** |
+| `locate`, crops at 1/4 | 94.5% | 81.5% | 0.36 s |
+| `locate+ocr`, crops 1/3, whole photo at 1 / 1/2 / 1/3 / 1/4 | 96.9 / 97.1 / 95.9 / 95.5% | | + 10.9 / 4.2 / 1.5 / 0.9 s |
+
+RapidOCR's detector enlarges inputs to ≥ 736 px on the short side, so shrinking only saves time with `small_native`; the recognizer reads each line at a fixed height, so the whole photo gains less from shrinking than the crops. The locator's misses are tiny or thin panels, curved packages and vertical panels; with whole-photo OCR at 1/3 it misses 10 of the 130 panel photos instead of 21. End to end (classical back, dev), 18 of the 22 compliant products called non-compliant are panels the locator missed.
 
 **OCR rules**, each added to the previous one (dev):
 

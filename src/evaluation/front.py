@@ -15,10 +15,17 @@ the cross-validation model that didn't train on it (training/front_detector.py);
 val, by the final model. The report adds the detector's box metrics against
 the labeled boxes, and the time per photo of each method.
 
-    python src/evaluation/front.py --split dev [--method ocr|yolo]
+Method "locate" (classical locator + OCR): vision/front/locate.py finds
+panel candidates from the panel's design (thresholds and contours, no
+trained model), and RapidOCR reads each crop as for the detector's boxes;
+LOCATE_VARIANTS change the crop rule, alone and with the whole-photo OCR.
+
+    python src/evaluation/front.py --split dev [--method ocr|yolo|locate]
         [--limit 100] [--tag name] [--workers 32] [--no-cache]
         [--detector models/front_detector.onnx | --cv-tag yolo26n_1024]
         [--margin 0.15] [--min-side 480]
+        [--crop-scale 0.3333] [--ocr-model small_native]
+        [--photo-scale 0.5] [--photo-ocr-model small_native]
 
 Writes a CSV per product and a Markdown report to
 data/evaluation/front_<split>_<timestamp>_<tag>/, linked from
@@ -56,11 +63,15 @@ from utils.logger import Logger
 from vision.common.detector import Box, fold_of
 from vision.common.ocr import read_words_rapidocr
 from vision.common.text import Word
+from vision.front import locate
 from vision.front.detector import DETECTOR_DIR, MIN_SCORE, MODEL_PATH, detect_panels
 from vision.front.warnings import (
     CROP_MARGIN,
     CROP_MIN_SIDE,
     KEYS,
+    LOCATE_CROP_SCALE,
+    LOCATE_OCR,
+    MIN_PURITY,
     find_warnings,
     find_warnings_in_panels,
     read_panel,
@@ -71,6 +82,7 @@ log = Logger("eval front")
 EVAL_DIR = DATA_DIR / "evaluation"
 OCR_CACHE = DATA_DIR / "cache" / "front_ocr"
 YOLO_CACHE = DATA_DIR / "cache" / "front_yolo"
+LOCATE_CACHE = DATA_DIR / "cache" / "front_locate"
 NUTRIENTS = [n.value for n in Nutrient]
 # Boxes kept in the cache and for the detector's AP; the variants threshold
 # on top of this.
@@ -107,6 +119,27 @@ YOLO_VARIANTS = {
     "yolo+ocr": dict(min_score=MIN_SCORE, union=True),
 }
 
+# Classical locator (vision/front/locate.py) + OCR of the candidates'
+# crops: the crop rule on the same crops ("locate": crops mostly of panel
+# words, warnings.MIN_PURITY; "_any": every crop; "_anchor": crops with
+# "ALTO EM"), alone and with what the whole-photo OCR finds ("+ocr": both
+# methods' cost, still without a trained model).
+LOCATE_DEFAULT = "locate"
+LOCATE_VARIANTS = {
+    "locate_any": dict(min_score=0),
+    "locate": dict(min_score=0, min_purity=MIN_PURITY),
+    "locate_anchor": dict(min_score=0, rule="anchor"),
+    "locate+ocr": dict(min_score=0, min_purity=MIN_PURITY, union=True),
+    "locate_anchor+ocr": dict(min_score=0, rule="anchor", union=True),
+}
+
+
+# Locator crops: warnings.LOCATE_CROP_SCALE and LOCATE_OCR. The whole-photo
+# OCR of "locate" ("+ocr" variants) is shrunk to a third the same way (dev:
+# locate+ocr 95.9% at 1.5 s median, 96.9% at full size and 10.9 s). The other
+# methods read the full photo by default.
+LOCATE_PHOTO_SCALE = 0.3333
+
 
 def load_image(code):
     image = cv2.imread(str(IMAGES_OUTPUT_DIR / "front" / f"{code}.jpg"))
@@ -115,10 +148,16 @@ def load_image(code):
     return image
 
 
-def ocr_words(code, use_cache=True):
+def ocr_words(code, use_cache=True, factor=1.0, model="small"):
     """RapidOCR lines of the front photo and the seconds they took, from the
-    cache if there (entries from before timing was recorded: no time)."""
-    cached = OCR_CACHE / f"{code}.json"
+    cache if there (entries from before timing was recorded: no time).
+    `factor`: the photo is scaled by it before reading (with "small_native",
+    the default engine would enlarge it again); the words come back in photo
+    coordinates."""
+    folder = OCR_CACHE
+    if factor != 1 or model != "small":
+        folder = OCR_CACHE.with_name(f"{OCR_CACHE.name}_f{factor:g}_{model}")
+    cached = folder / f"{code}.json"
     if use_cache and cached.exists():
         data = json.loads(cached.read_text())
         if isinstance(data, list):
@@ -126,9 +165,23 @@ def ocr_words(code, use_cache=True):
         return [Word(**w) for w in data["words"]], data["seconds"]
     image = load_image(code)
     start = time.perf_counter()
-    words = read_words_rapidocr(image)
+    if factor != 1:
+        image = cv2.resize(
+            image, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA
+        )
+    words = [
+        Word(
+            w.text,
+            int(w.x / factor),
+            int(w.y / factor),
+            int(w.w / factor),
+            int(w.h / factor),
+            w.conf,
+        )
+        for w in read_words_rapidocr(image, model)
+    ]
     seconds = time.perf_counter() - start
-    OCR_CACHE.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     data = {"words": [w.__dict__ for w in words], "seconds": seconds}
     cached.write_text(json.dumps(data, ensure_ascii=False))
     return words, seconds
@@ -158,6 +211,38 @@ def yolo_panels(code, model, margin, min_side, use_cache=True):
             "boxes": [b.__dict__ for b in boxes],
             "panels": [[w.__dict__ for w in words] for words in panels],
             "detect_seconds": detect,
+            "seconds": time.perf_counter() - start,
+        }
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_text(json.dumps(data, ensure_ascii=False))
+    boxes = [Box(**b) for b in data["boxes"]]
+    panels = [[Word(**w) for w in words] for words in data["panels"]]
+    return boxes, panels, data["detect_seconds"], data["seconds"]
+
+
+def locate_crops(code, margin, min_side, factor=1.0, model="small", use_cache=True):
+    """Candidate boxes of the classical locator, the lines read in each
+    crop, and the seconds of locating and of the whole method. Cached per
+    version of locate.py (its parameters are module constants)."""
+    source = Path(locate.__file__).read_bytes()
+    key = f"{hashlib.md5(source).hexdigest()[:10]}_m{margin}_s{min_side}"
+    if factor != 1 or model != "small":
+        key += f"_f{factor:g}_{model}"
+    cached = LOCATE_CACHE / key / f"{code}.json"
+    if use_cache and cached.exists():
+        data = json.loads(cached.read_text())
+    else:
+        image = load_image(code)
+        start = time.perf_counter()
+        boxes = locate.locate_panels(image)
+        located = time.perf_counter() - start
+        panels = [
+            read_panel(image, box, margin, min_side, factor, model) for box in boxes
+        ]
+        data = {
+            "boxes": [b.__dict__ for b in boxes],
+            "panels": [[w.__dict__ for w in words] for words in panels],
+            "detect_seconds": located,
             "seconds": time.perf_counter() - start,
         }
         cached.parent.mkdir(parents=True, exist_ok=True)
@@ -201,14 +286,25 @@ def evaluate_product(task):
     try:
         # --no-cache with "yolo" times YOLO + OCR; the whole-photo OCR (for
         # the "+ocr" variant) still comes from the cache.
-        use_ocr_cache = not args.no_cache or args.method == "yolo"
-        words, row["ocr_seconds"] = ocr_words(code, use_ocr_cache)
+        use_ocr_cache = not args.no_cache or args.method != "ocr"
+        words, row["ocr_seconds"] = ocr_words(
+            code, use_ocr_cache, args.photo_scale, args.photo_ocr_model
+        )
         if args.method == "yolo":
             boxes, panels, row["detect_seconds"], row["yolo_seconds"] = yolo_panels(
                 code,
                 detector_for(code, args),
                 args.margin,
                 args.min_side,
+                not args.no_cache,
+            )
+        elif args.method == "locate":
+            boxes, panels, row["detect_seconds"], row["yolo_seconds"] = locate_crops(
+                code,
+                args.margin,
+                args.min_side,
+                args.crop_scale,
+                args.ocr_model,
                 not args.no_cache,
             )
     except Exception as error:
@@ -218,12 +314,13 @@ def evaluate_product(task):
     row["lines"] = len(words)
     for variant, params in VARIANTS.items():
         store(row, variant, find_warnings(words, **params))
-    if args.method == "yolo":
+    if args.method in ("yolo", "locate"):
         row["pred_boxes"] = json.dumps(
             [[b.x, b.y, b.w, b.h, round(b.score, 4)] for b in boxes]
         )
         ocr = find_warnings(words, **VARIANTS[OCR_DEFAULT])
-        for variant, params in YOLO_VARIANTS.items():
+        boxed = YOLO_VARIANTS if args.method == "yolo" else LOCATE_VARIANTS
+        for variant, params in boxed.items():
             store(row, variant, yolo_variant(boxes, panels, ocr, **params))
     return row
 
@@ -348,7 +445,7 @@ def timing(results, column):
     )
 
 
-def detector_report(results):
+def detector_report(results, thresholds=(0.05, 0.1, 0.25, 0.5)):
     lines = [
         "## Detector (IoU 0.5 against the labeled boxes)",
         "",
@@ -356,7 +453,7 @@ def detector_report(results):
         "| Photos with a panel: found | Photos without: a box |",
         "| ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for min_score in (0.05, 0.1, 0.25, 0.5):
+    for min_score in thresholds:
         d = detector_metrics(results, min_score)
         lines.append(
             f"| {min_score} | {pct(d['ap50'])} | {pct(d['recall'])} | "
@@ -377,7 +474,10 @@ def detector_report(results):
 def report(results, args, elapsed):
     unreadable = results[results.status == "unreadable"]
     method = f"**Method:** `{args.method}`"
-    times = f"OCR of the whole photo {timing(results, 'ocr_seconds')}"
+    times = (
+        f"OCR of the whole photo (scaled by {args.photo_scale:g}, "
+        f"`{args.photo_ocr_model}`) {timing(results, 'ocr_seconds')}"
+    )
     if args.method == "yolo":
         detector = args.detector or f"cross-validation `{args.cv_tag}`"
         method += (
@@ -387,6 +487,16 @@ def report(results, args, elapsed):
         times = (
             f"YOLO + OCR of the crops {timing(results, 'yolo_seconds')}, "
             f"of which detection {timing(results, 'detect_seconds')}; " + times
+        )
+    elif args.method == "locate":
+        method += (
+            " (classical locator, vision/front/locate.py) | **Crop:** margin "
+            f"{args.margin}, short side >= {args.min_side} px, scaled by "
+            f"{args.crop_scale:g}, OCR `{args.ocr_model}`"
+        )
+        times = (
+            f"locator + OCR of the crops {timing(results, 'yolo_seconds')}, "
+            f"of which locating {timing(results, 'detect_seconds')}; " + times
         )
     lines = [
         "# Front Evaluation Report",
@@ -405,11 +515,16 @@ def report(results, args, elapsed):
     ]
     if args.method == "yolo":
         lines += detector_report(results)
+    elif args.method == "locate":
+        # Candidates have no confidence: every one counts (score 0).
+        lines += detector_report(results, thresholds=(0,))
 
     summary = {}
     variants = list(VARIANTS)
     if args.method == "yolo":
         variants += list(YOLO_VARIANTS)
+    elif args.method == "locate":
+        variants += list(LOCATE_VARIANTS)
     for variant in variants:
         m = metrics(results, variant)
         summary[variant] = m
@@ -441,7 +556,7 @@ def report(results, args, elapsed):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--split", default="dev", choices=["dev", "val"])
-    parser.add_argument("--method", default="ocr", choices=["ocr", "yolo"])
+    parser.add_argument("--method", default="ocr", choices=["ocr", "yolo", "locate"])
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--tag", default=None, help="default: the method")
     parser.add_argument("--workers", type=int, default=os.cpu_count())
@@ -460,8 +575,36 @@ def parse_args():
     )
     parser.add_argument("--margin", type=float, default=CROP_MARGIN)
     parser.add_argument("--min-side", type=int, default=CROP_MIN_SIDE)
+    parser.add_argument(
+        "--crop-scale",
+        type=float,
+        default=LOCATE_CROP_SCALE,
+        help="locate: crops scaled by this after --min-side",
+    )
+    parser.add_argument(
+        "--ocr-model",
+        default=LOCATE_OCR,
+        help="locate: RapidOCR engine of the crops (small, small_native, ...)",
+    )
+    parser.add_argument(
+        "--photo-scale",
+        type=float,
+        default=None,
+        help=f"whole-photo OCR: the photo scaled by this (default 1; locate: "
+        f"{LOCATE_PHOTO_SCALE})",
+    )
+    parser.add_argument(
+        "--photo-ocr-model",
+        default=None,
+        help=f"whole-photo OCR: RapidOCR engine (default small; locate: {LOCATE_OCR})",
+    )
     args = parser.parse_args()
     args.tag = args.tag or args.method
+    locating = args.method == "locate"
+    if args.photo_scale is None:
+        args.photo_scale = LOCATE_PHOTO_SCALE if locating else 1.0
+    if args.photo_ocr_model is None:
+        args.photo_ocr_model = LOCATE_OCR if locating else "small"
     if args.method == "yolo" and args.split == "val" and not args.detector:
         args.detector = str(MODEL_PATH)
     return args

@@ -7,11 +7,13 @@ front_path None: only the nutrition table is read, and the verdict is "info"
 (which warnings the product must carry) instead of a compliance decision.
 
 `read_photos` runs the real pipelines: back (nutrition table) → rules
-(required warnings) → front (printed warnings). The front uses YOLO + OCR when
-the detector weights (models/front_detector.onnx) are there, OCR on the whole
-photo otherwise; APP_FRONT_METHOD=ocr|yolo forces one. The back uses the
-classical pipeline; APP_BACK_METHOD=ml|hybrid uses the learned one
-(vision/back_ml, models/back_*.onnx) or both combined (ML_PIPELINE_PLAN.md).
+(required warnings) → front (printed warnings). The back uses the classical
+pipeline; APP_BACK_METHOD=ml|hybrid uses the learned one (vision/back_ml,
+models/back_*.onnx) or both combined (ML_PIPELINE_PLAN.md). The front follows
+the back: with the classical back, the classical panel locator + OCR of its
+crops (no trained model); with ml or hybrid, YOLO + OCR when the detector
+weights (models/front_detector.onnx) are there, OCR otherwise.
+APP_FRONT_METHOD=locate|ocr|yolo forces one.
 
 APP_PIPELINE=mock switches to `read_mock`, which makes up the readings from a
 hash of the two files (fast; used by the app's tests and to demo every
@@ -240,12 +242,21 @@ def _limits_text(limits):
 _PIPELINE_LOCK = threading.Lock()
 
 
+FRONT_VERSIONS = {"locate": "locator + OCR", "ocr": "OCR", "yolo": "YOLO + OCR"}
+
+
 def front_method():
+    """APP_FRONT_METHOD if set; otherwise the front follows the back method:
+    the classical pipeline uses no trained model, so its front is read with
+    the classical panel locator, and the learned or hybrid ones use the
+    panel detector (OCR of the whole photo without its weights)."""
     from vision.front.detector import MODEL_PATH
 
     method = os.environ.get("APP_FRONT_METHOD")
-    if method in ("ocr", "yolo"):
+    if method in ("locate", "ocr", "yolo"):
         return method
+    if back_method() == "classical":
+        return "locate"
     return "yolo" if MODEL_PATH.exists() else "ocr"
 
 
@@ -253,6 +264,9 @@ def front_method():
 # installed ones (models/back_*.onnx). The end-to-end evaluation sets the
 # cross-validation models of each dev product (evaluation/end_to_end.py).
 BACK_ML_MODELS = (None, None)
+# The front detector ("yolo"); None: the installed one. The end-to-end
+# evaluation sets each dev product's cross-validation model.
+FRONT_MODEL = None
 
 
 def back_method():
@@ -318,11 +332,11 @@ def read_photos(front_path: Path | None, back_path: Path) -> Readings:
         )
 
     method = front_method()
-    front = read_front(_imread(front_path), method=method)
+    front = read_front(_imread(front_path), method=method, model=FRONT_MODEL)
     found = {n.value: bool(present) for n, present in front.warnings.items()}
     if front.boxes and not front.has_warning:
         found = {n: None for n in found}
-    versions["front"] = "YOLO + OCR" if method == "yolo" else "OCR"
+    versions["front"] = FRONT_VERSIONS[method]
     return Readings(nutrition, required, found, back.photo_type.value, versions)
 
 
