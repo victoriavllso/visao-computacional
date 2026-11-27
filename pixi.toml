@@ -62,6 +62,13 @@ platforms = ["linux-64"]
 torch = "==2.14.1"
 torchvision = "==0.29.1"
 
+# torch finds its CUDA libraries (nvidia-* wheels) through its rpath. The
+# UFSC JupyterHub image exports LD_LIBRARY_PATH to /opt/conda's own NVIDIA
+# libraries (another cuDNN), which then wins when cuDNN loads its
+# sub-libraries: CUDNN_STATUS_SUBLIBRARY_LOADING_FAILED on the first conv.
+[feature.cuda.activation.env]
+LD_LIBRARY_PATH = ""
+
 # torch for AMD GPUs (ROCm wheels): environment `detector-rocm`. Same
 # versions. Radeon cards ROCm doesn't list (e.g. RX 6600/6650/6700, gfx103x)
 # need HSA_OVERRIDE_GFX_VERSION=10.3.0, set by the activation below.
