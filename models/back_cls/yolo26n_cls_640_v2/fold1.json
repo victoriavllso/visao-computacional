@@ -1,0 +1,28 @@
+{
+  "args": {
+    "folds": [
+      "1"
+    ],
+    "model": "/home/jovyan/privado/visao-computacional/weights/yolo26n-cls.pt",
+    "imgsz": 640,
+    "epochs": 60,
+    "batch": 32,
+    "device": "0",
+    "workers": 8,
+    "tag": "yolo26n_cls_640_v2",
+    "limit": null,
+    "install": false
+  },
+  "onnx": "/home/jovyan/privado/visao-computacional-common/data/detector/back_cls/yolo26n_cls_640_v2/fold1.onnx",
+  "photos": 200,
+  "accuracy": 0.93,
+  "confusion": {
+    "no_table -> old_format": 2,
+    "no_table -> readable": 3,
+    "old_format -> no_table": 2,
+    "old_format -> old_format": 6,
+    "old_format -> readable": 5,
+    "readable -> old_format": 2,
+    "readable -> readable": 180
+  }
+}
