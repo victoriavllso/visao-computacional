@@ -29,6 +29,7 @@ scored without running it again (times are then meaningless).
 """
 
 import argparse
+import ast
 import os
 import sys
 import time
@@ -61,6 +62,8 @@ from vision.common.result import PhotoType
 
 log = Logger("eval back")
 
+# The pipeline's own fallback model (reports name other ones).
+FALLBACK_DEFAULT = pipeline.FALLBACK_MODEL
 EVAL_DIR = DATA_DIR / "evaluation"
 DEBUG_DIR = DATA_DIR / "debug"
 
@@ -70,6 +73,19 @@ TOLERANCE = {
     Nutrient.SATURATED_FAT: 0.1,
     Nutrient.SODIUM: 5.0,
 }
+
+
+def setting(text):
+    """'NAME=VALUE' → (NAME, value) for --set; VALUE as a Python literal,
+    else the string. NAME must be a constant of vision/back/pipeline.py."""
+    name, _, value = text.partition("=")
+    if not name.isupper() or not hasattr(pipeline, name):
+        raise argparse.ArgumentTypeError(f"no pipeline constant {name!r}")
+    try:
+        value = ast.literal_eval(value)
+    except (ValueError, SyntaxError):
+        pass
+    return name, value
 
 
 def matches(read, truth, nutrient):
@@ -124,6 +140,9 @@ def evaluate_product(args):
     product = SimpleNamespace(**product)
     # Set in the worker: spawned processes don't inherit the parent's.
     pipeline.RAPIDOCR_MODEL = model
+    pipeline.FALLBACK_MODEL = options.fallback_model
+    for name, value in options.settings.items():
+        setattr(pipeline, name, value)
     cache = OcrCache(product.code) if use_cache else None
     debug_dir = str(EVAL_DIR.parent / "debug" / str(product.code)) if debug else None
     path = IMAGES_OUTPUT_DIR / "nutrition" / f"{product.code}.jpg"
@@ -138,8 +157,11 @@ def evaluate_product(args):
         "error": None,
     }
 
+    start = time.perf_counter()
     try:
         result = read_photo(path, str(product.code), options, cache, debug_dir)
+        # One process, OCR on one thread: the time the app takes per photo.
+        row["seconds"] = time.perf_counter() - start
     except Exception as error:
         row["error"] = repr(error)
         log.error(f"Error reading {product.code}: {error}")
@@ -747,8 +769,22 @@ def parse_args():
     parser.add_argument(
         "--rapidocr-model",
         default=pipeline.RAPIDOCR_MODEL,
-        choices=["small", "medium"],
-        help="PP-OCRv6 model size for RapidOCR",
+        help="RapidOCR engine: small or medium, optionally _native and/or"
+        " _det<N> (vision/common/ocr.py)",
+    )
+    parser.add_argument(
+        "--set",
+        type=setting,
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="override a constant of vision/back/pipeline.py, e.g."
+        " ORIENT_GATE=True (VALUE: a Python literal or a plain string)",
+    )
+    parser.add_argument(
+        "--fallback-model",
+        default=pipeline.FALLBACK_MODEL,
+        help="RapidOCR engine of the fallback for unread values ('none': off)",
     )
     parser.add_argument(
         "--debug",
@@ -787,12 +823,16 @@ def main():
     locate, preprocess = not args.no_locate, not args.no_preprocess
     from vision.back_ml import hybrid
 
+    if args.fallback_model in ("none", "None", ""):
+        args.fallback_model = None
     options = SimpleNamespace(
         locate=locate,
         preprocess=preprocess,
         debug=args.debug,
         use_cache=args.ocr_cache,
         model=args.rapidocr_model,
+        fallback_model=args.fallback_model,
+        settings=dict(args.set),
         method=args.back,
         cv_tag=args.cv_tag,
         cls_cv_tag=args.cls_cv_tag,
@@ -810,7 +850,7 @@ def main():
 
     # Models present and checked before the workers start, in a process of
     # its own (forked workers must not inherit an ONNX Runtime session).
-    models = {args.rapidocr_model, pipeline.FALLBACK_MODEL} - {None}
+    models = {args.rapidocr_model, args.fallback_model} - {None}
     with ProcessPoolExecutor(1) as pool:
         for model in sorted(models):
             pool.submit(fetch_models, model).result()
@@ -847,6 +887,8 @@ def main():
     )
     if args.rapidocr_model != "small":
         variant += f"_{args.rapidocr_model}"
+    if args.fallback_model != FALLBACK_DEFAULT:
+        variant += f"_fallback-{args.fallback_model}"
     if args.back != "classical":
         variant = f"{args.back}_{args.cv_tag or 'installed'}"
         if args.back == "hybrid":

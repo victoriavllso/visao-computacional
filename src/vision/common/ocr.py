@@ -50,17 +50,26 @@ RAPIDOCR_MAX_SIDE = 2000
 NATIVE = "_native"
 
 
+# "<model>_det<N>": the detector finds the text lines on the image shrunk so
+# its long side is at most N px (Det.limit_type "max"), never enlarged; the
+# lines are still cut from the full image for recognition. Detection is
+# most of RapidOCR's time on back crops (dev: 1-18 s against 0.2-4 s of
+# recognition), and it grows with the enlarged image.
+DET_CAP = "_det"
+
+
 def rapidocr_engine(model):
     """PP-OCRv6 detection and recognition models: "small" (RapidOCR's
     default) or "medium" (~4.7x slower per call on one thread, 12 dev
-    crops), each optionally NATIVE."""
+    crops), each optionally NATIVE and/or DET_CAP<N> (e.g. "small_det960",
+    "medium_det960_native")."""
     if model not in _rapidocr:
         limit_onnx_threads()
         import logging
 
         from rapidocr import ModelType, RapidOCR
 
-        size = model.removesuffix(NATIVE)
+        size, *flags = model.split("_")
         params = {}
         if size == "medium":
             params = {
@@ -69,8 +78,16 @@ def rapidocr_engine(model):
             }
         elif size != "small":
             raise ValueError(f"unknown RapidOCR model: {model}")
-        if model.endswith(NATIVE):
-            params |= {"Det.limit_side_len": 32, "Det.limit_type": "min"}
+        cap = None
+        for flag in flags:
+            if flag == NATIVE.strip("_"):
+                params |= {"Det.limit_side_len": 32, "Det.limit_type": "min"}
+            elif flag.startswith(DET_CAP.strip("_")) and flag[3:].isdigit():
+                cap = int(flag[3:])
+            else:
+                raise ValueError(f"unknown RapidOCR model: {model}")
+        if cap:
+            params |= {"Det.limit_side_len": cap, "Det.limit_type": "max"}
         engine = RapidOCR(params=params) if params else RapidOCR()
         _rapidocr[model] = engine
 

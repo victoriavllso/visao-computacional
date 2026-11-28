@@ -54,6 +54,10 @@ UNCERTAIN_AS = PhotoType.OLD_FORMAT
 # Turn photos taken on their side or upside down before reading them
 # (vision/back/orient.py).
 ORIENT = True
+# Ask OSD for a turn only when the photo as is reads poorly: not readable,
+# or fewer than all three values and the '100 g' header (reading_score).
+# OSD costs ~2 s on every photo, and few photos are turned.
+ORIENT_GATE = False
 # When the located table leaves a value unread, or looks empty, RapidOCR
 # reads the whole photo and fills only the missing values. The locator's box
 # is the ruled lines plus one text height: tables whose lines are faint or
@@ -77,7 +81,10 @@ LEVEL_TEXT = False
 # fail on different photos), as this fallback 91.9% (+9, none broken), run
 # on 19% of the photos. Before Tesseract instead of after: 92.0% (+1), but
 # run on 29% of the photos, unreadable ones too.
-FALLBACK_MODEL = "medium"
+# Off by default since 2026-11-28 (no OCR cache, dev, 16 workers): it took
+# ~68% of the back's time (~180 photos, up to ~200 s each, most finding
+# nothing) for ~25 values. "medium" turns it back on.
+FALLBACK_MODEL = None
 # The larger model reads only the rows still missing a value: a strip of
 # the crop around each label (the full width, ROW_STRIP label heights above
 # and below its center) instead of the whole crop, as its cost grows with
@@ -133,6 +140,8 @@ def read_back(
             raise FileNotFoundError(path)
 
     entries = [(*_read(image, locate, preprocess, debug_dir, cache), 0)]
+    if orient and ORIENT_GATE and reading_score(entries[0][0]) == (True, 4):
+        orient = False
     if orient:
         # OSD only suggests a turn: it also asked for 180 degrees on upright
         # photos the parser read right (dev, confidence up to 4.6). Each turn
