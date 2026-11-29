@@ -286,3 +286,18 @@ def test_notes_explain_solid_or_liquid_limits_on_violations():
     # Table only: notes when a warning is required.
     info = table_readings((False, False, True), (None,) * 3, table_only=True)
     assert "sólido" in pipeline.notes(info, "info")[0]
+
+
+def test_demo_mode_hides_the_history(client, monkeypatch):
+    monkeypatch.setenv("APP_DEMO", "1")
+    assert client.get("/api/config").json() == {"demo": True}
+    created = upload(client).json()
+    # The visitor still sees their own result...
+    assert client.get(f"/api/analyses/{created['id']}").status_code == 200
+    # ...but nobody can list the others'.
+    assert client.get("/api/analyses").status_code == 404
+
+
+def test_full_mode_by_default(client):
+    assert client.get("/api/config").json() == {"demo": False}
+    assert client.get("/api/analyses").status_code == 200

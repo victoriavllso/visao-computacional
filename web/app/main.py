@@ -6,6 +6,7 @@
 The page (static/) is plain HTML/CSS/JS talking to the JSON API below.
 """
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -24,6 +25,18 @@ AnalysisId = PathParam(pattern=r"^[0-9a-f]{32}$")
 
 app = FastAPI(title="Rotulagem ANVISA")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+def demo_mode() -> bool:
+    """APP_DEMO=1: for a public demo (poster session). Visitors only see the
+    analysis they sent: the shared history is off, so nobody sees another
+    visitor's photos."""
+    return os.environ.get("APP_DEMO", "").lower() in ("1", "true", "yes")
+
+
+@app.get("/api/config")
+def config():
+    return {"demo": demo_mode()}
 
 
 @app.get("/", include_in_schema=False)
@@ -99,6 +112,8 @@ def create_analysis(
 
 @app.get("/api/analyses")
 def list_analyses():
+    if demo_mode():
+        raise HTTPException(404, "O histórico fica desativado na demonstração.")
     return [with_photos(entry) for entry in storage.list_all()]
 
 

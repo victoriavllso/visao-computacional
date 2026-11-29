@@ -319,3 +319,15 @@ tr.mismatch th { color: var(--bad); }
   .verdict h2 { font-size: 1.15rem; }
   .card { padding: 14px 12px; }
 }
+
+.demo-note {
+  width: min(848px, calc(100% - 32px));
+  margin: 8px auto 0;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  border-radius: var(--radius);
+  background: var(--info-bg);
+  color: var(--info);
+  font-size: 0.9rem;
+}
+.tabs.single { grid-template-columns: 1fr; }
