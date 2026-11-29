@@ -2,12 +2,12 @@
 # Poster session: the app in demo mode (no shared history) and a public
 # address through ngrok, with the laptop kept awake. Stop with Ctrl+C.
 #
-#   web/demo.sh <static-domain>.ngrok-free.app
+#   web/demo.sh unsmooth-padded-cadmium.ngrok-free.dev   (our domain)
 #
 # One-time setup in web/README.md ("Poster session").
 set -euo pipefail
 cd "$(dirname "$0")/.."
-domain=${1:?usage: web/demo.sh <static-domain>.ngrok-free.app}
+domain=${1:?usage: web/demo.sh <your ngrok static domain>}
 
 pixi run -e web demo &
 app=$!

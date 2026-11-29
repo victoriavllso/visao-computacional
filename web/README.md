@@ -48,7 +48,7 @@ ngrok, whose free account includes one permanent domain. Once:
 1. Create an account at ngrok.com and install ngrok (`sudo snap install ngrok`).
 2. Run `ngrok config add-authtoken <token>` with the token from the dashboard.
 3. Claim the free static domain in the dashboard (Domains), e.g.
-   `something.ngrok-free.app`.
+   `something.ngrok-free.app` (or `.ngrok-free.dev`).
 
 At the session:
 
