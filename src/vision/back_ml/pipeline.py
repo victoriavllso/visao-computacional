@@ -135,6 +135,19 @@ class MlBackResult(BackResult):
     scores: dict = field(default_factory=dict)
 
 
+class ReadMemo:
+    """Results kept for one read when no OcrCache is given: the fallback
+    asks again for detections the first passes already made (lower score)."""
+
+    def __init__(self):
+        self.entries = {}
+
+    def get(self, key, image, compute):
+        if key not in self.entries:
+            self.entries[key] = compute()
+        return self.entries[key]
+
+
 def _cached(cache, key, image, compute):
     return compute() if cache is None else cache.get(key, image, compute)
 
@@ -507,6 +520,7 @@ def read_back_ml(
         if image is None:
             raise FileNotFoundError(path)
     detector_path = detector_path or models.DETECTOR_PATH
+    cache = ReadMemo() if cache is None else cache
     # None: the installed classifier, if there is one; False: none.
     if classifier_path is None and models.CLASSIFIER_PATH.exists():
         classifier_path = models.CLASSIFIER_PATH
