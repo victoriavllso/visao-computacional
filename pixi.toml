@@ -123,4 +123,8 @@ uvicorn = "==0.54.0"
 
 [feature.web.tasks]
 app = "uvicorn app.main:app --app-dir web --host 127.0.0.1 --port 8000"
+# Poster session: no shared history, open to the network (phones on the same
+# Wi-Fi or hotspot, or a tunnel), see web/README.md. Learned back (the front
+# follows it: YOLO), about 4x faster than the classical one for a queue of visitors.
+demo = { cmd = "uvicorn app.main:app --app-dir web --host 0.0.0.0 --port 8000", env = { APP_DEMO = "1", APP_BACK_METHOD = "ml" } }
 test-web = "python -m pytest web/tests"

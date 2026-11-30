@@ -91,7 +91,14 @@ function show(view) {
   }
 }
 
+// APP_DEMO on the server: no shared history (see /api/config).
+let demo = false;
+
 async function route() {
+  if (demo && location.hash === "#/historico") {
+    location.hash = "#/";
+    return;
+  }
   const hash = location.hash || "#/";
   const match = hash.match(/^#\/analise\/([0-9a-f]{32})$/);
   try {
@@ -111,7 +118,8 @@ async function route() {
     }
   } catch (error) {
     $(`#${match ? "result" : "history"}`).innerHTML =
-      `<p class="error" role="alert">${esc(error.message)}</p><a class="button" href="#/historico">Voltar ao histórico</a>`;
+      `<p class="error" role="alert">${esc(error.message)}</p>` +
+      (demo ? '<a class="button" href="#/">Nova análise</a>' : '<a class="button" href="#/historico">Voltar ao histórico</a>');
   }
   // Move focus to the new content, for screen readers and keyboards.
   if (routed) $("#main").focus({ preventScroll: true });
@@ -370,8 +378,9 @@ async function deleteAnalysis(id) {
     showError(error.message);
     return;
   }
-  if (location.hash === "#/historico") route();
-  else location.hash = "#/historico";
+  const next = demo ? "#/" : "#/historico";
+  if (location.hash === next) route();
+  else location.hash = next;
 }
 
 // -------------------------------------------------------------- Theme ---
@@ -393,7 +402,15 @@ function storedTheme() {
 
 // --------------------------------------------------------------- Init ---
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
+  try {
+    demo = (await api("api/config")).demo;
+  } catch { /* older server: full app */ }
+  if (demo) {
+    $('.tabs a[data-tab="history"]').hidden = true;
+    $(".tabs").classList.add("single");
+    $("#demo-note").hidden = false;
+  }
   let theme = THEMES.includes(storedTheme()) ? storedTheme() : "auto";
   applyTheme(theme);
   $("#theme").addEventListener("click", () => {

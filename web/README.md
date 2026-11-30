@@ -35,6 +35,33 @@ network, run `pixi run -e web uvicorn app.main:app --app-dir web --host 0.0.0.0`
 and open `http://<computer's IP>:8000`. Note that browsers only offer the
 camera button on phones; on desktop both buttons open the file picker.
 
+### Poster session (demo mode)
+
+`APP_DEMO=1` turns off the shared history: each visitor sees only the
+analysis they sent, never another visitor's photos, and the page says so.
+`pixi run -e web demo` starts the app this way on port 8000, open to the
+local network.
+
+To reach it from any phone through a fixed address (for a QR code), use
+ngrok, whose free account includes one permanent domain. Once:
+
+1. Create an account at ngrok.com and install ngrok (`sudo snap install ngrok`).
+2. Run `ngrok config add-authtoken <token>` with the token from the dashboard.
+3. Claim the free static domain in the dashboard (Domains), e.g.
+   `something.ngrok-free.app` (or `.ngrok-free.dev`).
+
+At the session:
+
+```bash
+web/demo.sh something.ngrok-free.app
+```
+
+It starts the app, waits for it, opens the tunnel and keeps the laptop awake
+(lid closed included) until Ctrl+C. ngrok's free plan shows visitors a
+warning page once ("Visit Site"). Without internet, phones on the laptop's
+hotspot can open `http://<laptop IP>:8000` instead. The photos stay in
+`data/app/`; delete the folder after the session.
+
 ### On the UFSC JupyterHub server
 
 Each person runs the app on their own JupyterHub server and opens it through
