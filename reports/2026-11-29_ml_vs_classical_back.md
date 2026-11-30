@@ -36,17 +36,17 @@ Dropped (no gain or worse): looser sentence matching (no val gain, turns real va
 and perspective (89.7%) or with the hand-boxed photos twice (89.3%), and an ensemble of two detectors (91.4% on dev,
 but two detector runs per photo were judged too costly).
 
-**Default (2026-11-30): the free part only.** The extra table crops and tiles are off by default
-(`FALLBACK_PASSES = ()`); the weak candidates come only from the detections already made, so the cost per photo is
-unchanged.
+**Default (2026-11-30): with the extra table crops and tiles** (`FALLBACK_PASSES = ("tables", "tiles")`). The free
+part alone (`FALLBACK_PASSES = ()`: weak candidates only from the detections already made, no extra detector run) is
+the cheaper option.
 
-| Same yolo front | No fallback | **Free part (default)** | + table crops and tiles | Classical |
+| Same yolo front | No fallback | Free part only | **+ table crops and tiles (default)** | Classical |
 | --- | --- | --- | --- | --- |
-| Back, dev | 83.5% | **87.9%** | 89.9% | 89.6% |
-| Back, val | 83.3% | **87.2%** | 90.1% | 86.2% |
-| App verdict, val | 78.6% | **80.4%** | 82.4% | 80.4% |
+| Back, dev | 83.5% | 87.9% | **89.9%** | 89.6% |
+| Back, val | 83.3% | 87.2% | **90.1%** | 86.2% |
+| App verdict, val | 78.6% | 80.4% | **82.4%** | 80.4% |
 
-**Cost of the extra passes, if turned on:** detector runs per photo 2.23 → 3.29 on average (the 2×2 tiles, on about a quarter of the photos); about
+**Cost of the extra passes:** detector runs per photo 2.23 → 3.29 on average (the 2×2 tiles, on about a quarter of the photos); about
 +0.5 s per photo. An in-memory store per read avoids re-running detections the fallback asks for again.
 
 ## Headline numbers

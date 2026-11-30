@@ -443,7 +443,7 @@ def main():
         f"# Classical vs learned pipelines (run {args.run})",
         "",
         "Dev: learned models out-of-fold (cross-validation); val: installed models. "
-        "ML = the learned back with the extra detector passes (tables, tiles). "
+        "ML = the learned back with its defaults (extra detector passes on). "
         "Values are the mean over the repetitions (Reps), ± the sample standard "
         "deviation when it isn't zero.",
         "",

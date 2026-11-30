@@ -12,8 +12,8 @@
 #   whole app    (src/evaluation/end_to_end.py): back {classical, ml} x
 #                front {locate, yolo}; the app pairs classical+locate and
 #                ml+yolo, the crossed pairs isolate each half.
-# "ml" is the learned back WITH the extra detector passes (ML_SET, default
-# FALLBACK_PASSES=('tables','tiles'); the app's default has them off).
+# "ml" is the learned back with its defaults (extra detector passes on);
+# ML_SET="NAME=VALUE" changes one of its settings, e.g. ML_SET="FALLBACK_PASSES=()".
 # On dev the learned models are the cross-validation folds that didn't train
 # on each product (out-of-fold); on val, the installed models/*.onnx.
 #
@@ -42,7 +42,7 @@ REPS=${REPS:-5}
 WORKERS=${WORKERS:-12}
 PARALLEL=${PARALLEL:-4}
 CPUS=${CPUS:-0-47}
-ML_SET=${ML_SET:-"FALLBACK_PASSES=('tables','tiles')"}
+ML_SET=${ML_SET:-}
 BACK_CV=${BACK_CV:-yolo26n_1280_v4}
 BACK_CLS_CV=${BACK_CLS_CV:-yolo26n_cls_640_v2}
 FRONT_CV=${FRONT_CV:-yolo26n_1024}
@@ -84,7 +84,8 @@ job() {  # name, pixi task, args...
       || echo "[$(date -u +%T)] FAILED $name (see $LOGS/$name.log)" ) &
 }
 
-echo "[$(date -u +%T)] RUN=$RUN REPS=$REPS splits: $SPLITS; ml: $ML_SET"
+echo "[$(date -u +%T)] RUN=$RUN REPS=$REPS splits: $SPLITS; ml: ${ML_SET:-defaults}"
+back_set=(${ML_SET:+--set "ml.$ML_SET"}) e2e_set=(${ML_SET:+--set "$ML_SET"})
 for rep in $(seq 1 "$REPS"); do
   for split in $SPLITS; do
     r=r${rep}_${split}
@@ -95,14 +96,14 @@ for rep in $(seq 1 "$REPS"); do
       front_cv=(--front-cv-tag "$FRONT_CV")
     fi
     job "${r}_back_classical" eval --split "$split" --hand-only --back classical
-    job "${r}_back_ml" eval --split "$split" --hand-only --back ml "${back_ml[@]}" --set "ml.$ML_SET"
+    job "${r}_back_ml" eval --split "$split" --hand-only --back ml "${back_ml[@]}" "${back_set[@]}"
     job "${r}_front_locate" eval-front --split "$split" --method locate --no-cache
     job "${r}_front_yolo" eval-front --split "$split" --method yolo --cv-tag "$FRONT_CV" --no-cache
     for front in locate yolo; do
       job "${r}_e2e_classical_$front" eval-e2e --split "$split" \
         --back-method classical --front-method "$front" "${front_cv[@]}"
       job "${r}_e2e_ml_$front" eval-e2e --split "$split" \
-        --back-method ml --front-method "$front" "${e2e_ml[@]}" "${front_cv[@]}" --set "$ML_SET"
+        --back-method ml --front-method "$front" "${e2e_ml[@]}" "${front_cv[@]}" "${e2e_set[@]}"
     done
   done
 done

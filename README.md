@@ -176,19 +176,19 @@ Applies the ANVISA rules (below) to the Open Food Facts values of each product. 
 
 ## 📈 Current results: classical vs learned (2026-11-30)
 
-The two back pipelines, the front methods and the whole app, on the same products, current code and labels. Dev: the learned models are the cross-validation folds that didn't train on each product (out of fold); val: the installed models (`models/*.onnx`). The classical app pairs the classical back with the classical locator front; the learned one (`APP_BACK_METHOD=ml`) pairs the learned back with the YOLO front. "+ extra passes" is the learned back with `FALLBACK_PASSES=("tables", "tiles")` (off by default in the app, see [Learned Back Pipeline](#-learned-back-pipeline-back-ml)).
+The two back pipelines, the front methods and the whole app, on the same products, current code and labels. Dev: the learned models are the cross-validation folds that didn't train on each product (out of fold); val: the installed models (`models/*.onnx`). The classical app pairs the classical back with the classical locator front; the learned one (`APP_BACK_METHOD=ml`) pairs the learned back, with its defaults (extra detector passes on, see [Learned Back Pipeline](#-learned-back-pipeline-back-ml)), with the YOLO front.
 
-| | Classical | Learned (app default) | Learned + extra passes |
-| :--- | ---: | ---: | ---: |
-| Back: all three decisions right, dev (829 readable photos) | 89.6% | 87.9% | **89.9%** |
-| Back: all three decisions right, val (312) | 86.2% | 87.2% | **90.1%** |
-| Back: tables / linear text, dev (734 / 95) | 91.0% / **78.9%** | | **92.6%** / 68.4% |
-| Front: all three warnings right, dev (491) | 94.9% (locator) | **98.8%** (YOLO) | |
-| Front: all three warnings right, val (388) | 93.6% (locator) | **97.7%** (YOLO) | |
-| App: same verdict as the labels, dev (495 products) | 85.5% | 85.5% | **87.1%** |
-| App: same verdict as the labels, val (393) | 76.6% | 80.4% | **82.4%** |
-| App: false accusations, dev / val | 25 / 27 | 10 / 11 | 13 / 13 |
-| App: median seconds per product, dev | 20.3 s | 7.4 s | 5.2 s |
+| | Classical | Learned |
+| :--- | ---: | ---: |
+| Back: all three decisions right, dev (829 readable photos) | 89.6% | **89.9%** |
+| Back: all three decisions right, val (312) | 86.2% | **90.1%** |
+| Back: tables / linear text, dev (734 / 95) | 91.0% / **78.9%** | **92.6%** / 68.4% |
+| Front: all three warnings right, dev (491) | 94.9% (locator) | **98.8%** (YOLO) |
+| Front: all three warnings right, val (388) | 93.6% (locator) | **97.7%** (YOLO) |
+| App: same verdict as the labels, dev (495 products) | 85.5% | **87.1%** |
+| App: same verdict as the labels, val (393) | 76.6% | **82.4%** |
+| App: false accusations, dev / val | 25 / 27 | **13 / 13** |
+| App: median seconds per product, dev | 20.3 s | **5.2 s** |
 
 - The two backs tie on dev and the learned one leads on val: part of the classical rules were written from dev's errors (89.6% → 86.2%), while the learned back is scored out of fold on dev too. The classical back is still ahead on linear text, which its rules were written for.
 - Much of the app's difference comes from the front: with the same classical back, the YOLO front instead of the locator gives 87.3% (dev) and 80.4% (val), with 7 and 13 false accusations, because the locator misses printed warnings.
@@ -530,7 +530,7 @@ photo ─► photo-type classifier (YOLO-cls) ─► old format / no table: abst
 - **Using the detector better** (`vision/back_ml/pipeline.py`, all measured on dev out of fold, then on val once). The first version read the values it found as precisely as the classical pipeline but found fewer: most lost values had a cell the detector saw only weakly, only on the table's crop or only on the photo, or only in another orientation. Without retraining:
   - `FILL`: a field the table-crop pass lacks is taken from the photo pass.
   - `FALLBACK_SCORE = 0.01`: a value still without a cell takes its best candidate down to that score (the "não contém" sentence still wins over these weak cells).
-  - `FALLBACK_PASSES = ("tables", "tiles")`: for the values still missing, the detector runs again on a crop of every table box and on 2×2 overlapping tiles of the photo. Off by default: about one more detector run a photo (2.2 → 3.3 on average) for +2 to +3 points.
+  - `FALLBACK_PASSES = ("tables", "tiles")` (default): for the values still missing, the detector runs again on a crop of every table box and on 2×2 overlapping tiles of the photo. About one more detector run a photo (2.2 → 3.3 on average) for +2 to +3 points; `()` turns them off (val: back 87.2%, app verdicts 80.4%).
   - `SENTENCE_WINS`: the "não contém" sentence's zero beats every cell of a nutrient it lists, as in the classical pipeline.
   - `TURN_ALL`: the photo is read in every orientation and the best reading kept.
   - `OLD_FORMAT_MIN = 0.9`: the classifier's "old format" wins only at that probability.
@@ -542,7 +542,7 @@ photo ─► photo-type classifier (YOLO-cls) ─► old format / no table: abst
   | + extra passes (table crops, tiles) | 87.8% |
   | + sentence wins, every turn, old format at 0.9 | 89.9% |
 
-  On val, the same changes take the learned back from 83.0% to 90.1% (87.2% without the extra passes).
+  On val, the same changes take the learned back from 83.0% to 90.1%.
 - **What limits it is the data**: in the first version the detector found every cell on 90% of the regular tables but on 46% of the linear-text labels (about 77 per training fold), and its cell recall falls from 97% on tables tilted under 3° to 79% at 6–10°. 70% of the missed cells have no detection at all at their place, even at score 0.01. In-sample mAP50-95 is 0.90 against 0.67–0.71 held out. Larger detectors (YOLO26s, YOLO26m), stronger augmentation (rotation up to 12°, shear, perspective: 89.7%) and repeating the hard photos (89.3%) didn't beat the current model (89.9%); two detectors combined reach 91.4% but double the detection time. The next step is more data, such as the 1,223 unlabeled products.
 - **App**: `APP_BACK_METHOD=ml|hybrid` uses the learned (or hybrid) back, and then the YOLO front (default: the classical back with the locator front). Results: [Current results](#-current-results-classical-vs-learned-2026-11-30).
 

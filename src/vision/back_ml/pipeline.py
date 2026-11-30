@@ -48,10 +48,11 @@ FILL = True
 # score (None: off), from the full photo and crop passes (no extra detector
 # run), then from FALLBACK_PASSES run only for it: "tables" (a crop on every
 # table box) and "tiles" (2x2 overlapping tiles of the photo). The "não
-# contém" sentence wins over these weak cells. Off by default: on val the
-# passes add 87.2% -> 90.1% (back) for about one more detector run a photo.
+# contém" sentence wins over these weak cells. On val the passes take the
+# back from 87.2% to 90.1% (app verdicts 80.4% -> 82.4%) for about one more
+# detector run a photo (2.2 -> 3.3 on average); () turns them off.
 FALLBACK_SCORE = 0.01
-FALLBACK_PASSES = ()
+FALLBACK_PASSES = ("tables", "tiles")
 TILE_OVERLAP = 0.15
 # Several detectors (an ensemble): class-wise NMS of their boxes at this IoU.
 ENSEMBLE_IOU = 0.5
