@@ -45,12 +45,13 @@ DETECT_FLOOR = 0.01
 # A field class the table-crop pass lacks is taken from the full photo.
 FILL = True
 # A value class still without a cell takes its best candidate down to this
-# score (None: off), from the full photo and crop passes, then from
-# FALLBACK_PASSES run only for it: "tables" (a crop on every table box) and
-# "tiles" (2x2 overlapping tiles of the photo). The "não contém" sentence
-# wins over these weak cells.
+# score (None: off), from the full photo and crop passes (no extra detector
+# run), then from FALLBACK_PASSES run only for it: "tables" (a crop on every
+# table box) and "tiles" (2x2 overlapping tiles of the photo). The "não
+# contém" sentence wins over these weak cells. Off by default: on val the
+# passes add 87.2% -> 90.1% (back) for about one more detector run a photo.
 FALLBACK_SCORE = 0.01
-FALLBACK_PASSES = ("tables", "tiles")
+FALLBACK_PASSES = ()
 TILE_OVERLAP = 0.15
 # Several detectors (an ensemble): class-wise NMS of their boxes at this IoU.
 ENSEMBLE_IOU = 0.5
