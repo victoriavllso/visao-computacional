@@ -38,8 +38,13 @@ Everything runs inside the pixi environment, through `pixi run <task>` (tasks in
 | `pixi run eval --split dev --hand-only` | Evaluate the back pipeline (options below) |
 | `pixi run eval-front --split dev [--method yolo]` | Evaluate the front pipeline ("ALTO EM" warnings) |
 | `pixi run -e detector train-detector` | Train the front warning detector (GPU; environment `detector`, Linux) |
+| `pixi run -e detector-rocm <task> --device 0` | The same training tasks on an AMD GPU (ROCm; Linux) |
+| `pixi run back-boxes` | Make the back detector's training boxes from the OCR and the hand labels |
+| `pixi run -e detector train-back-detector` / `train-back-classifier` | Train the learned back pipeline's models (GPU) |
+| `scripts/server_back_ml.sh` | Server run of the learned back pipeline: boxes, detector, dev evaluations; packs the results into `back_ml_results_<RUN>.tar.gz` |
+| `pixi run eval --split dev --hand-only --back ml\|hybrid --cv-tag <tag>` | Evaluate the learned back pipeline (out-of-fold on dev) |
 | `pixi run label` | Open the hand-labeling tool (see [LABELING.md](LABELING.md)) |
-| `pixi run compact-labels` | Merge the hand label files into one, one entry per product |
+| `pixi run compact-labels` | Merge the hand label files of each folder (back, front, back boxes) into one, one entry per product |
 | `pixi run -e web app` | Open the web app at http://localhost:8000 (see [web/README.md](web/README.md)) |
 
 Typical first-time flow:
@@ -209,7 +214,7 @@ photo ─► locate ─► almost no text? ────────────�
 - **Parts within their totals**: the total fat, total sugars and carbohydrates rows are read too. A whole-number saturated fat above the total fat, or added sugars above the total sugars (else the carbohydrates), lost its decimal comma: a tenth of it if that fits (`47` under 13 g of fat → 4.7), unknown otherwise. A value with decimals is kept (the total may be the misreading).
 - **Refine**: when a label is found without a value, re-read just that row's value region as a single text line.
 - **Learned OCR, combined** (`pipeline.ENGINE = "combined"`, default): RapidOCR (PaddleOCR models on ONNX Runtime, CPU) reads the located and dewarped **color** crop; each nutrient takes RapidOCR's value, or Tesseract's where RapidOCR has none. RapidOCR is more accurate when it reads a value, but its text detector misses isolated small cells such as a lone `0`, which Tesseract reads. Classical binarization helps Tesseract but makes RapidOCR worse (it is trained on photos), so each engine gets its own input.
-- **Larger model for what is still unread** (`pipeline.FALLBACK_MODEL = "medium"`): when a readable table still has a value unread after RapidOCR's small models and Tesseract, RapidOCR with PP-OCRv6's medium models reads the same crop and fills only the missing values (on 19% of dev photos; ~4.7× slower per call than the small models). Medium alone instead of small is no better (dev 90.2% vs 90.6%: they fail on different photos), as a fallback +9 products, none broken.
+- **Larger model for what is still unread** (`pipeline.FALLBACK_MODEL = "medium"`; **off by default since 2026-11-28**: on dev, no OCR cache, it took ~68% of the back's time for ~25 values; off, all three right 76.9% → 75.8% (abstaining counted wrong; 92.4% → 91.0% of known), mean time per photo 26.8 → 12.8 s, slowest 449 → 59 s, a 16-worker dev run 32 → 13 min): when a readable table still has a value unread after RapidOCR's small models and Tesseract, RapidOCR with PP-OCRv6's medium models reads the same crop and fills only the missing values (on 19% of dev photos; ~4.7× slower per call than the small models). Medium alone instead of small is no better (dev 90.2% vs 90.6%: they fail on different photos), as a fallback +9 products, none broken.
 - **Fallbacks cost only where needed** (2026-11-15). The fallbacks (the medium model, the whole photo) made a dev run ~1.7× slower than without them, almost all of it in a few photos. Three changes, each measured with no OCR cache on all 946 dev products (8 workers):
   - `pipeline.FALLBACKS_AFTER_TURN`: on a photo OSD suggests turning, the turn is chosen on the first readings and only the orientation kept gets the fallbacks; orientations that tie before them still let them decide. Before, every orientation tried ran them, up to three medium-model calls per photo.
   - `pipeline.FALLBACK_ROWS`: the medium model reads only a strip around each row still missing a value, not the whole crop. Each strip is scaled as RapidOCR scales the whole crop, and the detector doesn't enlarge it to 736 px on the short side (`ocr.NATIVE`): enlarged, a 300 px strip took longer to detect than the whole crop. The whole crop is still read when a missing label wasn't found, or when the "não contém quantidades significativas" sentence is on the photo (a strip doesn't hold it whole).
@@ -232,7 +237,7 @@ photo ─► locate ─► almost no text? ────────────�
 pixi run eval --split dev [--hand-only] [--limit N] [--no-locate] [--no-preprocess] [--tag name] [--debug] [--ocr-cache] [--rapidocr-model small|medium]
 ```
 
-`--ocr-cache` stores every OCR result (Tesseract words, RapidOCR lines with their four-corner boxes, Tesseract OSD) in `data/cache/back_ocr/<code>.json` and reuses it on later runs (`vision/back/cache.py`). A change to the rules after the OCR (parse, classify, combine, orientation choice) is then scored on the same reading without running the OCR again: on 50 dev products, 3 s instead of 113 s, with identical results. Bump `cache.VERSION` after changing anything before the OCR (locate, dewarp, preprocessing). Building the cache on the server and copying it here lets rule changes be measured on the whole dev set locally:
+`--ocr-cache` stores every OCR result (Tesseract words, RapidOCR lines with their four-corner boxes, Tesseract OSD) in `data/cache/back_ocr/<code>.json` and reuses it on later runs (`vision/common/cache.py`). A change to the rules after the OCR (parse, classify, combine, orientation choice) is then scored on the same reading without running the OCR again: on 50 dev products, 3 s instead of 113 s, with identical results. Bump `cache.VERSION` after changing anything before the OCR (locate, dewarp, preprocessing). Building the cache on the server and copying it here lets rule changes be measured on the whole dev set locally:
 
 ```bash
 pixi run eval --split dev --hand-only --workers 32 --ocr-cache   # on the server
@@ -353,25 +358,27 @@ Tried and dropped (all on full dev, relative to the step they were tested on):
 ```python
 from vision.front.warnings import read_front
 
-result = read_front("front.jpg", method="yolo")  # or method="ocr"
+result = read_front("front.jpg", method="yolo")  # or "locate", "ocr"
 result.warnings   # {Nutrient.ADDED_SUGARS: True, Nutrient.SATURATED_FAT: False, ...}
-result.boxes      # panels found by the detector ("yolo")
+result.boxes      # panels found by the detector ("yolo") or the locator ("locate")
 ```
 
 ```
 "ocr"   photo ─► RapidOCR (whole photo) ─► "ALTO EM" anchor ─► lines near it, same text size ─► nutrient words
 "yolo"  photo ─► YOLO (panel boxes) ─► crop + margin, upscale ─► RapidOCR (crop) ─► nutrient words
+"locate" photo ─► thresholds + contours (2 panel candidates) ─► crop, shrunk to 1/3 ─► RapidOCR ─► purity ─► nutrient words
 ```
 
 - **OCR** (`warnings.py`): RapidOCR reads the whole photo; a line reading "ALTO EM" (fuzzy) is the anchor, and the lines near it with about its text height are the panel (ingredients and claims elsewhere are in other sizes). Each nutrient is any word of its phrase (*adicionad* / *açúcar*, *saturad* / *gordura*, *sódio*), matched with tolerance for OCR errors (similarity ≥ 0.8). Panels with Spanish words (*grasa*, *azúcares*, *calorías*: imported products with the Spanish warning) don't count.
 - **YOLO + OCR** (`detector.py` + `warnings.py`): a YOLO26 nano detector, trained on the hand-drawn panel boxes, finds the panels (one class; one box per panel, not per nutrient); RapidOCR reads each crop (15% margin, short side scaled up to ≥ 480 px), and the nutrients are matched in the crops' text. Inside a detected panel the only words are "ALTO EM" and the nutrients, so the match is looser (similarity ≥ 0.7) and "ALTO EM" doesn't have to be read. The detector runs on ONNX Runtime (already used by the OCR), so the default environment runs it; ultralytics and torch are only needed to train it.
+- **Locator + OCR** (`locate.py` + `warnings.py`, no trained model; the app's front with the classical back): the panel's fixed design is found with thresholds and contours. Brightness is stretched to the photo's range and thresholded at five levels; a candidate is a white or dark component whose hull is close to a rectangle of panel shape (any rotation, vertical panels too), with letter-sized components of the other tone inside; a white cell and a dark block side by side are merged. The 2 best candidates are cropped (as for YOLO), shrunk to a third and read by RapidOCR without its detector's upscaling (`small_native`). A crop counts only if at least half its letters are panel words (*alto*, *em*, *açúcar*, *adicionado*, *gordura*, *saturada*, *sódio*; plurals and digits don't count): the "purity" rule, which drops nutrition tables and claims.
 
-Why a detector, against the classical-first rule of the project: most of the whole-photo OCR's misses are panels where "ALTO EM" isn't read (small or tilted panels; RapidOCR shrinks photos to 2,000 px on the long side, so a small panel's text gets too small), and a crop of the panel at full resolution fixes that. The panel has a fixed design and its boxes were cheap to label (268 products), the best case for a detector. A classical locator of the black panel (threshold + contours + aspect ratio) wasn't tried in this round; it is the natural comparison to add.
+Why a detector, against the classical-first rule of the project: most of the whole-photo OCR's misses are panels where "ALTO EM" isn't read (small or tilted panels; RapidOCR shrinks photos to 2,000 px on the long side, so a small panel's text gets too small), and a crop of the panel at full resolution fixes that. The panel has a fixed design and its boxes were cheap to label (268 products), the best case for a detector. A classical locator was added afterwards as that comparison (results below): it gets close at a fraction of the whole-photo OCR's time, but misses more panels than the detector.
 
 **Evaluation** against the front hand labels (see [LABELING.md](LABELING.md), section 3b): scores count the photos labeled "front of the package" (`ok`), whatever they show (no masking); photos whose warning can't be read (`unreadable`) are reported apart, and photos that aren't the front are left out.
 
 ```bash
-pixi run eval-front --split dev [--method ocr|yolo] [--workers 32] [--limit N] [--no-cache]
+pixi run eval-front --split dev [--method ocr|yolo|locate] [--workers 32] [--limit N] [--no-cache]
 ```
 
 Results go to `data/evaluation/front_<split>_<timestamp>_<tag>/` (CSV per product + Markdown report), linked from `data/evaluation/latest/front_<split>.{csv,md}` (`front_<split>_yolo.*` for YOLO). The OCR lines are cached in `data/cache/front_ocr/` and the detector boxes + crop lines in `data/cache/front_yolo/`, so rule variants are scored on the same reading; `--no-cache` reruns them (to time them). The YOLO report adds the detector's box metrics (IoU 0.5 against the labeled boxes), and every report the time per photo.
@@ -427,6 +434,20 @@ Detector, out of fold (494 photos, 134 labeled boxes; ultralytics' mAP@0.5 per h
 | 0.25 | 95.3% | 94.0% | 96.2% | 94.8% | 0.8% |
 | 0.5 | 95.3% | 93.3% | 99.2% | 93.3% | 0.3% |
 
+**Classical locator** (dev, `--method locate`; not yet scored on val). Variants: `locate` the crops alone (the app's), `locate+ocr` also the whole-photo OCR (a warning found by either). Box recall at IoU 0.5: 77% (the detector 95%); candidates on 76% of photos without a panel (the purity rule makes them harmless).
+
+| | All three right | Photos with a warning | Time per photo, median |
+| :--- | ---: | ---: | ---: |
+| `locate`, 6 crops, full size, default engine | 95.7% | | 12.7 s |
+| `locate`, 2 crops, full size, default engine | 94.9% | | 6.7 s |
+| `locate`, 2 crops, full size, `small_native` | 95.1% | 82.3% | 2.13 s |
+| `locate`, crops at 1/2 | 95.1% | 82.3% | 0.69 s |
+| **`locate`, crops at 1/3** (used) | **94.9%** | **82.3%** | **0.45 s** |
+| `locate`, crops at 1/4 | 94.5% | 81.5% | 0.36 s |
+| `locate+ocr`, crops 1/3, whole photo at 1 / 1/2 / 1/3 / 1/4 | 96.9 / 97.1 / 95.9 / 95.5% | | + 10.9 / 4.2 / 1.5 / 0.9 s |
+
+RapidOCR's detector enlarges inputs to ≥ 736 px on the short side, so shrinking only saves time with `small_native`; the recognizer reads each line at a fixed height, so the whole photo gains less from shrinking than the crops. The locator's misses are tiny or thin panels, curved packages and vertical panels; with whole-photo OCR at 1/3 it misses 10 of the 130 panel photos instead of 21. End to end (classical back, dev), 18 of the 22 compliant products called non-compliant are panels the locator missed.
+
 **OCR rules**, each added to the previous one (dev):
 
 | Rule | All three | Δ | Any warning P / R |
@@ -456,6 +477,30 @@ Tried and dropped:
 | YOLO + OCR **or** whole-photo OCR (union) | 97.8% (+0.2) on dev, 96.4% on val (−1.3) | costs both methods and adds the OCR's false positives (val was only scored, not used to drop it) |
 
 **Where errors remain** (YOLO + OCR, dev, 12 photos): 5 panels not detected (2 of them vertical, one 64 × 17 px), 5 detected but misread by the OCR (*PALTOEM* alone, *ANMSUAR*, *SÓO1O*), and 2 false positives (one on a partly visible panel the hand label marks without a warning).
+
+---
+
+## 🤖 Learned Back Pipeline (back-ml)
+
+**`src/vision/back_ml/`** is a second way to read the back photo, with models trained on the dev hand labels, next to the classical pipeline. The plan, the reasons and the phases are in [ML_PIPELINE_PLAN.md](ML_PIPELINE_PLAN.md). Why: the right number is usually among the OCR's (≈92% of non-zero labeled values appear in one small RapidOCR pass on dev), and most of the classical pipeline's errors are picking the wrong one (row, column) on curved or offset tables, rules that fit dev better than val.
+
+The two back pipelines are independent: each runs alone (`--back classical|ml`, `APP_BACK_METHOD`), and neither imports the other. What they share, and the front pipeline uses too, is in **`src/vision/common/`**: the RapidOCR engine and its words (`ocr.py`), OCR text and numbers (`text.py`), the nutrition-table text rules, i.e. label words, value limits and the "não contém" sentence (`nutrition.py`, so a change there moves both pipelines), the result types (`result.py`), rotation and the OCR cache. Only the hybrid (`vision/back_ml/hybrid.py`) combines the two results; `tests/test_boundaries.py` fails if a pipeline starts loading another.
+
+```
+photo ─► photo-type classifier (YOLO-cls) ─► old format / no table: abstain
+      ─► field detector (YOLO): table · '100 g' header · each value's cell · "não contém" sentence
+         (turned when nothing is found upright; again on the table's crop)
+      ─► RapidOCR recognition of each cell ─► number; the row's label, left of it, must be the nutrient's
+      ─► BackResult (same as read_back) ─► rules.anvisa.assess
+```
+
+- **Training boxes without drawing them all** (`pixi run back-boxes`, `training/autobox.py`): RapidOCR reads the whole photo with a box per word, and each hand-labeled value is matched with the number on its label's line, right of it (first column first). Values found only with a wider band (a bottom row shifted above its label), or with another number closer to the line, are marked ambiguous. Ambiguous and incomplete photos are checked by hand in the labeling tool (`/back-boxes`, [LABELING.md](LABELING.md) 3c); checked boxes go to `labels/back_boxes/` and replace the automatic ones. Only complete photos train the detector (a value without its box would teach "no cell here"); old-format and no-table photos are negatives. On 40 dev photos with the small model, 84% of the readable ones came out complete.
+- **Training** (`src/training/back_detector.py`, `back_classifier.py`, environment `detector`): the front detector's protocol. Dev only; 5 folds by barcode for out-of-fold scores, plus a final model on all of dev for val; fixed epochs, last weights, no selection on held-out photos. The detector trains on each photo and on its table's crop (YOLO26n, `imgsz` 1280, no flips, mosaic 0.5 closed for the last 30 epochs); the classifier on letterboxed photos (YOLO26n-cls, 640, rare classes repeated). Models are exported to ONNX and run on ONNX Runtime (CPU), ~1 s per photo.
+- **Hybrid** (`--back hybrid`, `vision/back_ml/hybrid.py`): both pipelines read the photo; a value both read the same is kept, one only one read is taken, and a disagreement gives an unknown value (inconclusive) by default (`--value-rule`); either pipeline seeing an old-format table abstains (`--type-rule`).
+- **Evaluation**: `pixi run eval ... --back ml|hybrid --cv-tag <detector tag> [--cls-cv-tag <classifier tag>]` reads each dev product with the fold model that didn't see it; `pixi run eval-e2e ... --back-method ml|hybrid --back-cv-tag <tag>` does the same end to end. Without `--cv-tag` the installed models (`models/back_detector.onnx`, `models/back_classifier.onnx`) are used, which trained on dev: in-sample. Results link to `data/evaluation/latest/back_<split>_<method>.*` and `e2e_<split>_<method>.*`.
+- **App**: `APP_BACK_METHOD=ml|hybrid` (default: the classical pipeline until the learned one is scored on val).
+
+No results yet: the models are trained on the UFSC server (see ML_PIPELINE_PLAN.md, "Running it").
 
 ---
 

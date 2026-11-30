@@ -1,8 +1,9 @@
 import numpy as np
 
 from vision.back import orient
-from vision.back.orient import rotate, vertical_text
-from vision.back.parse import Word
+from vision.back.orient import vertical_text
+from vision.common.image import rotate
+from vision.common.text import Word
 
 
 def lines(n, w, h, text="Gorduras saturadas"):

@@ -10,7 +10,18 @@ sides; fronts labeled "not the front" are left out, "unreadable" ones give
 an unknown front (inconclusive truth).
 
     python src/evaluation/end_to_end.py --split dev [--limit 100]
-        [--front-method yolo|ocr] [--tag name] [--workers 32]
+        [--front-method locate|yolo|ocr] [--tag name] [--workers 32]
+        [--back-method classical|ml|hybrid] [--back-cv-tag TAG]
+        [--back-cls-cv-tag TAG] [--front-cv-tag TAG]
+
+--back-method picks the back pipeline (the app's APP_BACK_METHOD); the front
+follows it as in the app (classical: the classical locator + OCR of its
+crops; ml, hybrid: YOLO + OCR) unless
+--front-method forces one. With
+--back-cv-tag, each dev product is read by the learned back models of the
+fold that didn't train on it (see evaluation/back.py --cv-tag); with
+--front-cv-tag, by the front detector's (data/detector/<tag>/fold<k>.onnx,
+see evaluation/front.py --cv-tag).
 
 Writes a CSV per product and a Markdown report to
 data/evaluation/e2e_<split>_<timestamp>_<tag>/, linked from
@@ -18,6 +29,7 @@ data/evaluation/latest/e2e_<split>.{csv,md}.
 """
 
 import argparse
+import ast
 import os
 import sys
 import time
@@ -48,7 +60,7 @@ from utils.constants import (
 )
 from utils.logger import Logger
 from vision.back import pipeline as back_pipeline
-from vision.back.ocr import fetch_models
+from vision.common.ocr import fetch_models
 
 log = Logger("eval e2e")
 
@@ -76,9 +88,44 @@ def true_readings(product, back_labels, front_label):
     return pipeline.Readings({}, required, found, photo_type, {})
 
 
+def ml_setting(text):
+    """'NAME=VALUE' → (NAME, value) for --set: a constant of
+    vision/back_ml/pipeline.py; VALUE as a Python literal, else the string."""
+    from vision.back_ml import pipeline as ml_pipeline
+
+    name, _, value = text.partition("=")
+    if not name.isupper() or not hasattr(ml_pipeline, name):
+        raise argparse.ArgumentTypeError(f"no back_ml pipeline constant {name!r}")
+    try:
+        value = ast.literal_eval(value)
+    except (ValueError, SyntaxError):
+        pass
+    return name, value
+
+
 def evaluate_product(args):
-    product, back_labels, front_label = args
+    product, back_labels, front_label, options = args
     code = product.code
+    if options.ml_settings:
+        from vision.back_ml import pipeline as ml_pipeline
+
+        for name, value in options.ml_settings.items():
+            setattr(ml_pipeline, name, value)
+    if options.back_cv_tag:
+        from vision.back_ml.models import fold_models
+
+        detector, classifier = fold_models(
+            code, options.back_cv_tag, options.back_cls_cv_tag
+        )
+        # No classifier folds: none (the installed one trained on dev).
+        pipeline.BACK_ML_MODELS = (detector, classifier or False)
+    if options.front_cv_tag:
+        from vision.common.detector import fold_of
+        from vision.front.detector import DETECTOR_DIR
+
+        pipeline.FRONT_MODEL = (
+            DETECTOR_DIR / options.front_cv_tag / f"fold{fold_of(code)}.onnx"
+        )
     truth, _ = pipeline.summarize(true_readings(product, back_labels, front_label))
     row = {"code": code, "truth": truth, "error": None}
     start = time.perf_counter()
@@ -111,7 +158,11 @@ def report(results, args, elapsed):
         "# End-to-end Evaluation Report",
         "",
         f"**Run:** {datetime.now():%Y-%m-%d %H:%M} | **Split:** `{args.split}` | "
-        f"**Front:** `{pipeline.front_method()}` | **Products:** {len(results)} | "
+        f"**Front:** `{pipeline.front_method()}`"
+        f"{f' (folds `{args.front_cv_tag}`)' if args.front_cv_tag else ''} | "
+        f"**Back:** `{pipeline.back_method()}`"
+        f"{f' (folds `{args.back_cv_tag}`)' if args.back_cv_tag else ''} | "
+        f"**Products:** {len(results)} | "
         f"**Errors:** {results.error.notna().sum()} | **Time:** {elapsed:.0f} s "
         f"(median {done.seconds.median():.1f} s per product, one process)",
         "",
@@ -141,9 +192,26 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--split", default="dev", choices=["dev", "val"])
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--front-method", choices=["yolo", "ocr"], default=None)
+    parser.add_argument(
+        "--front-method", choices=["locate", "yolo", "ocr"], default=None
+    )
     parser.add_argument("--tag", default="app")
     parser.add_argument("--workers", type=int, default=os.cpu_count())
+    parser.add_argument(
+        "--back-method", choices=["classical", "ml", "hybrid"], default=None
+    )
+    parser.add_argument("--back-cv-tag", default=None)
+    parser.add_argument("--back-cls-cv-tag", default=None)
+    parser.add_argument("--front-cv-tag", default=None)
+    parser.add_argument(
+        "--set",
+        dest="ml_settings",
+        type=ml_setting,
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="a constant of vision/back_ml/pipeline.py, e.g. LABEL_CHECK=False",
+    )
     return parser.parse_args()
 
 
@@ -152,6 +220,14 @@ def main():
     if args.front_method:
         # Read by pipeline.front_method() in each worker.
         os.environ["APP_FRONT_METHOD"] = args.front_method
+    if args.back_method:
+        os.environ["APP_BACK_METHOD"] = args.back_method
+    options = SimpleNamespace(
+        back_cv_tag=args.back_cv_tag,
+        back_cls_cv_tag=args.back_cls_cv_tag,
+        front_cv_tag=args.front_cv_tag,
+        ml_settings=dict(args.ml_settings),
+    )
     products = pd.read_parquet(FILTER_PAIRS_OUTPUT_FILE)
     products = products[products.split == args.split]
     back_labels = load_labels()
@@ -159,7 +235,7 @@ def main():
     # Plain objects: pool workers need picklable rows.
     rows = [SimpleNamespace(**row) for row in products.to_dict("records")]
     tasks = [
-        (row, back_labels, front_labels[row.code])
+        (row, back_labels, front_labels[row.code], options)
         for row in rows
         if row.code in back_labels
         and row.code in front_labels
@@ -171,7 +247,7 @@ def main():
     log.info(f"{len(tasks)} {args.split} products with both photos labeled")
 
     # RapidOCR loads its models on first use, downloading them: once here,
-    # not in every worker at once (vision/back/ocr.py, fetch_models).
+    # not in every worker at once (vision/common/ocr.py, fetch_models).
     models = {back_pipeline.RAPIDOCR_MODEL, back_pipeline.FALLBACK_MODEL} - {None}
     with ProcessPoolExecutor(1) as pool:
         for model in sorted(models):
@@ -195,7 +271,10 @@ def main():
     latest_dir = EVAL_DIR / "latest"
     latest_dir.mkdir(parents=True, exist_ok=True)
     for ext in (".csv", ".md"):
-        link = latest_dir / f"e2e_{args.split}{ext}"
+        # Other back pipelines get links of their own.
+        method = pipeline.back_method()
+        suffix = "" if method == "classical" else f"_{method}"
+        link = latest_dir / f"e2e_{args.split}{suffix}{ext}"
         link.unlink(missing_ok=True)
         link.symlink_to(os.path.relpath(output.with_suffix(ext), latest_dir))
     log.info(f"Results: {output}")

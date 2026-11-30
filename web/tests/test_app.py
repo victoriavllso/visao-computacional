@@ -301,3 +301,37 @@ def test_demo_mode_hides_the_history(client, monkeypatch):
 def test_full_mode_by_default(client):
     assert client.get("/api/config").json() == {"demo": False}
     assert client.get("/api/analyses").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "back, forced, expected",
+    [
+        # The classical pipeline uses no trained model, front included.
+        ("classical", None, "locate"),
+        (None, None, "locate"),
+        ("ml", None, "yolo"),
+        ("hybrid", None, "yolo"),
+        ("classical", "yolo", "yolo"),
+        ("hybrid", "ocr", "ocr"),
+        ("hybrid", "locate", "locate"),
+    ],
+)
+def test_front_method_follows_the_back(monkeypatch, back, forced, expected):
+    from vision.front import detector
+
+    monkeypatch.setattr(detector, "MODEL_PATH", Path(__file__))  # weights there
+    for name, value in (("APP_BACK_METHOD", back), ("APP_FRONT_METHOD", forced)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert pipeline.front_method() == expected
+
+
+def test_front_falls_back_to_ocr_without_the_detector(monkeypatch, tmp_path):
+    from vision.front import detector
+
+    monkeypatch.setattr(detector, "MODEL_PATH", tmp_path / "missing.onnx")
+    monkeypatch.setenv("APP_BACK_METHOD", "hybrid")
+    monkeypatch.delenv("APP_FRONT_METHOD", raising=False)
+    assert pipeline.front_method() == "ocr"

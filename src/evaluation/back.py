@@ -12,13 +12,24 @@ Each metric only counts products whose true value (or decision) is known.
     python src/evaluation/back.py --split dev [--limit 100] [--hand-only]
         [--no-locate] [--no-preprocess] [--tag name] [--ocr-cache]
         [--rapidocr-model small|medium]
+        [--back classical|ml|hybrid] [--cv-tag TAG] [--cls-cv-tag TAG]
+        [--detector PATH] [--classifier PATH] [--value-rule unknown|...]
+
+--back picks the pipeline (ML_PIPELINE_PLAN.md): the classical one
+(vision/back), the learned one (vision/back_ml), or both combined
+(vision/back_ml/hybrid.py). With --cv-tag the learned pipeline reads each dev
+product with the cross-validation model that didn't train on it
+(data/detector/back/<tag>/fold<k>.onnx; --cls-cv-tag likewise for the photo
+classifier), so dev scores are out-of-fold; without it, the installed models
+(models/back_*.onnx) or --detector / --classifier.
 
 --ocr-cache reads the OCR results stored in data/cache/back_ocr/ and stores
-the missing ones (vision/back/cache.py): rule changes after the OCR are then
+the missing ones (vision/common/cache.py): rule changes after the OCR are then
 scored without running it again (times are then meaningless).
 """
 
 import argparse
+import ast
 import os
 import sys
 import time
@@ -43,13 +54,16 @@ from rules.anvisa import Nutrient, NutritionFacts, assess
 from utils.constants import DATA_DIR, FILTER_PAIRS_OUTPUT_FILE, IMAGES_OUTPUT_DIR
 from utils.logger import Logger
 from vision.back import pipeline
-from vision.back.cache import OcrCache
-from vision.back.ocr import fetch_models
-from vision.back.classify import STATUS_TYPES, PhotoType
+from vision.back.classify import STATUS_TYPES
 from vision.back.pipeline import read_back
+from vision.common.cache import OcrCache
+from vision.common.ocr import fetch_models
+from vision.common.result import PhotoType
 
 log = Logger("eval back")
 
+# The pipeline's own fallback model (reports name other ones).
+FALLBACK_DEFAULT = pipeline.FALLBACK_MODEL
 EVAL_DIR = DATA_DIR / "evaluation"
 DEBUG_DIR = DATA_DIR / "debug"
 
@@ -61,15 +75,84 @@ TOLERANCE = {
 }
 
 
+def setting(text):
+    """'NAME=VALUE' → (NAME, value) for --set; VALUE as a Python literal,
+    else the string. NAME must be a constant of vision/back/pipeline.py, or
+    'ml.NAME' one of vision/back_ml/pipeline.py."""
+    name, _, value = text.partition("=")
+    module = pipeline
+    if name.startswith("ml."):
+        from vision.back_ml import pipeline as module
+    constant = name.removeprefix("ml.")
+    if not constant.isupper() or not hasattr(module, constant):
+        raise argparse.ArgumentTypeError(f"no pipeline constant {name!r}")
+    try:
+        value = ast.literal_eval(value)
+    except (ValueError, SyntaxError):
+        pass
+    return name, value
+
+
 def matches(read, truth, nutrient):
     return abs(read - truth) <= max(0.05 * abs(truth), TOLERANCE[nutrient])
 
 
+def ml_models(code, options):
+    """(detector, classifier) paths for the learned pipeline."""
+    from vision.back_ml.models import fold_models
+
+    if options.cv_tag:
+        detector, classifier = fold_models(code, options.cv_tag, options.cls_cv_tag)
+        # No classifier folds: none at all. The installed classifier trained
+        # on every dev photo, so it would leak into out-of-fold scores.
+        return detector, classifier or False
+    return options.detector, options.classifier
+
+
+def read_photo(path, code, options, cache, debug_dir):
+    """The BackResult of the chosen pipeline (--back)."""
+    classical = None
+    if options.method in ("classical", "hybrid"):
+        classical = read_back(
+            str(path),
+            locate=options.locate,
+            preprocess=options.preprocess,
+            debug_dir=debug_dir,
+            cache=cache,
+        )
+        if options.method == "classical":
+            return classical
+
+    from vision.back_ml import hybrid
+    from vision.back_ml.pipeline import CACHE_DIR, read_back_ml
+
+    detector, classifier = ml_models(code, options)
+    ml_cache = OcrCache(code, CACHE_DIR) if options.use_cache else None
+    try:
+        ml = read_back_ml(str(path), detector, classifier, cache=ml_cache)
+    finally:
+        if ml_cache is not None:
+            ml_cache.save()
+    if options.method == "ml":
+        return ml
+    return hybrid.combine(classical, ml, options.value_rule, options.type_rule)
+
+
 def evaluate_product(args):
-    product, labels, locate, preprocess, debug, use_cache, model = args
+    product, labels, options = args
+    locate, preprocess, debug = options.locate, options.preprocess, options.debug
+    use_cache, model = options.use_cache, options.model
     product = SimpleNamespace(**product)
     # Set in the worker: spawned processes don't inherit the parent's.
     pipeline.RAPIDOCR_MODEL = model
+    pipeline.FALLBACK_MODEL = options.fallback_model
+    for name, value in options.settings.items():
+        if name.startswith("ml."):
+            from vision.back_ml import pipeline as ml_pipeline
+
+            setattr(ml_pipeline, name.removeprefix("ml."), value)
+        else:
+            setattr(pipeline, name, value)
     cache = OcrCache(product.code) if use_cache else None
     debug_dir = str(EVAL_DIR.parent / "debug" / str(product.code)) if debug else None
     path = IMAGES_OUTPUT_DIR / "nutrition" / f"{product.code}.jpg"
@@ -84,14 +167,11 @@ def evaluate_product(args):
         "error": None,
     }
 
+    start = time.perf_counter()
     try:
-        result = read_back(
-            str(path),
-            locate=locate,
-            preprocess=preprocess,
-            debug_dir=debug_dir,
-            cache=cache,
-        )
+        result = read_photo(path, str(product.code), options, cache, debug_dir)
+        # One process, OCR on one thread: the time the app takes per photo.
+        row["seconds"] = time.perf_counter() - start
     except Exception as error:
         row["error"] = repr(error)
         log.error(f"Error reading {product.code}: {error}")
@@ -495,6 +575,20 @@ def write_markdown_report(
         "",
         f"**Run Date:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  ",
         f"**Split:** `{args.split}` | **Locate:** `{not args.no_locate}` | **Preprocess:** `{not args.no_preprocess}`  ",
+        f"**Back pipeline:** `{args.back}`"
+        + (
+            f" | **Models:** `{args.cv_tag or args.detector or 'installed'}`"
+            f" / classifier `{args.cls_cv_tag or args.classifier or 'installed'}`"
+            if args.back != "classical"
+            else ""
+        )
+        + (
+            f" | **Hybrid rules:** values `{args.value_rule or 'default'}`,"
+            f" type `{args.type_rule or 'default'}`"
+            if args.back == "hybrid"
+            else ""
+        )
+        + "  ",
         "",
         "## Executive Summary",
         "",
@@ -685,13 +779,43 @@ def parse_args():
     parser.add_argument(
         "--rapidocr-model",
         default=pipeline.RAPIDOCR_MODEL,
-        choices=["small", "medium"],
-        help="PP-OCRv6 model size for RapidOCR",
+        help="RapidOCR engine: small or medium, optionally _native and/or"
+        " _det<N> (vision/common/ocr.py)",
+    )
+    parser.add_argument(
+        "--set",
+        type=setting,
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="override a constant of vision/back/pipeline.py, e.g."
+        " ORIENT_GATE=True (VALUE: a Python literal or a plain string)",
+    )
+    parser.add_argument(
+        "--fallback-model",
+        default=pipeline.FALLBACK_MODEL,
+        help="RapidOCR engine of the fallback for unread values ('none': off)",
     )
     parser.add_argument(
         "--debug",
         action="store_true",
         help="save intermediate CV/OCR images to data/debug/<code>/",
+    )
+    parser.add_argument(
+        "--back", default="classical", choices=["classical", "ml", "hybrid"]
+    )
+    parser.add_argument("--cv-tag", default=None, help="back detector folds")
+    parser.add_argument("--cls-cv-tag", default=None, help="classifier folds")
+    parser.add_argument("--detector", type=Path, default=None)
+    parser.add_argument("--classifier", type=Path, default=None)
+    parser.add_argument(
+        "--value-rule",
+        default=None,
+        choices=["unknown", "classical", "ml", "confident"],
+        help="hybrid: when the pipelines read different values",
+    )
+    parser.add_argument(
+        "--type-rule", default=None, choices=["either_old", "classical", "ml"]
     )
     return parser.parse_args()
 
@@ -707,14 +831,36 @@ def main():
         products = products.sample(min(args.limit, len(products)), random_state=0)
 
     locate, preprocess = not args.no_locate, not args.no_preprocess
-    tasks = [
-        (p, labels, locate, preprocess, args.debug, args.ocr_cache, args.rapidocr_model)
-        for p in products.to_dict("records")
-    ]
+    from vision.back_ml import hybrid
+
+    if args.fallback_model in ("none", "None", ""):
+        args.fallback_model = None
+    options = SimpleNamespace(
+        locate=locate,
+        preprocess=preprocess,
+        debug=args.debug,
+        use_cache=args.ocr_cache,
+        model=args.rapidocr_model,
+        fallback_model=args.fallback_model,
+        settings=dict(args.set),
+        method=args.back,
+        cv_tag=args.cv_tag,
+        cls_cv_tag=args.cls_cv_tag,
+        detector=args.detector,
+        classifier=args.classifier,
+        value_rule=args.value_rule or hybrid.VALUE_RULE,
+        type_rule=args.type_rule or hybrid.TYPE_RULE,
+    )
+    tasks = [(p, labels, options) for p in products.to_dict("records")]
+    if args.back != "classical" and args.split == "dev" and not args.cv_tag:
+        log.error(
+            "dev without --cv-tag: models trained on all of dev give in-sample"
+            " scores; pass --cv-tag for out-of-fold ones"
+        )
 
     # Models present and checked before the workers start, in a process of
     # its own (forked workers must not inherit an ONNX Runtime session).
-    models = {args.rapidocr_model, pipeline.FALLBACK_MODEL} - {None}
+    models = {args.rapidocr_model, args.fallback_model} - {None}
     with ProcessPoolExecutor(1) as pool:
         for model in sorted(models):
             pool.submit(fetch_models, model).result()
@@ -751,6 +897,12 @@ def main():
     )
     if args.rapidocr_model != "small":
         variant += f"_{args.rapidocr_model}"
+    if args.fallback_model != FALLBACK_DEFAULT:
+        variant += f"_fallback-{args.fallback_model}"
+    if args.back != "classical":
+        variant = f"{args.back}_{args.cv_tag or 'installed'}"
+        if args.back == "hybrid":
+            variant += f"_{options.value_rule}_{options.type_rule}"
     run_name = f"{timestamp}_{args.tag or variant}"
     run_dir = EVAL_DIR / f"back_{args.split}_{run_name}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -767,7 +919,9 @@ def main():
     latest_dir = EVAL_DIR / "latest"
     latest_dir.mkdir(parents=True, exist_ok=True)
     for ext in (".csv", ".md"):
-        link = latest_dir / f"back_{args.split}{ext}"
+        # Other pipelines get links of their own: other tools read back_<split>.
+        suffix = "" if args.back == "classical" else f"_{args.back}"
+        link = latest_dir / f"back_{args.split}{suffix}{ext}"
         target = output.with_suffix(ext)
         link.unlink(missing_ok=True)
         link.symlink_to(os.path.relpath(target, latest_dir))
