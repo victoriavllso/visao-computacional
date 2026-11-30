@@ -234,8 +234,11 @@ def test_photo_type_rules():
     assert photo_type({}, [cell]) is PhotoType.TABLE
     assert photo_type({}, []) is PhotoType.NO_TABLE
     assert (
-        photo_type({"old_format": 0.8, "readable": 0.2}, [cell]) is PhotoType.OLD_FORMAT
+        photo_type({"old_format": 0.95, "readable": 0.05}, [cell])
+        is PhotoType.OLD_FORMAT
     )
+    # Below OLD_FORMAT_MIN the found cells are read.
+    assert photo_type({"old_format": 0.8, "readable": 0.2}, [cell]) is PhotoType.TABLE
     # "No table" doesn't overrule cells that were found.
     assert photo_type({"no_table": 0.9}, [cell]) is PhotoType.TABLE
     assert photo_type({"no_table": 0.9}, []) is PhotoType.NO_TABLE
@@ -498,3 +501,62 @@ def test_sodium_drops_the_names_last_letter_read_as_zero(text, value):
 
 def test_other_nutrients_keep_a_lost_decimal_separator():
     assert first_number("016g", Nutrient.SATURATED_FAT) == pytest.approx(0.16)
+
+
+def test_ensemble_keeps_the_best_box_of_each_overlap():
+    from vision.back_ml.pipeline import merge
+
+    fields = [
+        Field("sodium_value", 100, 100, 50, 20, 0.6),
+        Field("sodium_value", 102, 101, 50, 20, 0.9),
+        Field("saturated_fat_value", 100, 100, 50, 20, 0.5),
+        Field("sodium_value", 300, 100, 50, 20, 0.3),
+    ]
+    kept = merge(fields)
+    assert sorted((f.cls, f.score) for f in kept) == [
+        ("saturated_fat_value", 0.5),
+        ("sodium_value", 0.3),
+        ("sodium_value", 0.9),
+    ]
+
+
+def test_fill_takes_a_class_the_crop_lacks_from_the_full_photo(monkeypatch):
+    from vision.back_ml import pipeline
+
+    monkeypatch.setattr(pipeline, "FALLBACK_SCORE", None)
+    table = Field("table", 0, 0, 500, 500, 0.9)
+    full = [table, Field("sodium_value", 300, 400, 40, 20, 0.7)]
+    crop = [table, Field("added_sugars_value", 300, 200, 40, 20, 0.8)]
+    fields, extra = pipeline.fill_and_fallback(None, full, crop, None, None, 0)
+    assert {f.cls for f in fields} == {"table", "added_sugars_value", "sodium_value"}
+    assert extra == {"sodium_value"}
+
+
+def test_fallback_takes_a_weak_cell_only_for_a_missing_class(monkeypatch):
+    from vision.back_ml import pipeline
+
+    monkeypatch.setattr(pipeline, "FALLBACK_PASSES", ())
+    weak = [
+        Field("added_sugars_value", 10, 10, 20, 10, 0.05),  # class already read
+        Field("sodium_value", 10, 50, 20, 10, 0.04),
+        Field("sodium_value", 10, 80, 20, 10, 0.02),
+    ]
+    monkeypatch.setattr(pipeline, "detect", lambda *a, **k: list(weak))
+    strong = [
+        Field("added_sugars_value", 10, 30, 20, 10, 0.9),
+        Field("saturated_fat_value", 10, 40, 20, 10, 0.9),
+    ]
+    fields, extra = pipeline.fill_and_fallback(None, strong, strong, None, None, 0)
+    assert extra == {"sodium_value"}
+    assert [f.score for f in fields if f.cls == "sodium_value"] == [0.04]
+    assert [f.score for f in fields if f.cls == "added_sugars_value"] == [0.9]
+
+
+def test_tiles_cover_the_photo():
+    from vision.back_ml.pipeline import tiles
+
+    image = np.zeros((1000, 800, 3), np.uint8)
+    regions = tiles(image)
+    assert len(regions) == 4
+    assert min(r[0] for r in regions) == 0 and max(r[2] for r in regions) == 800
+    assert min(r[1] for r in regions) == 0 and max(r[3] for r in regions) == 1000

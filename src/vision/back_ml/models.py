@@ -147,7 +147,12 @@ def classifier(path):
 def fold_models(code, tag, classifier_tag=None):
     """The cross-validation models that didn't train on this product."""
     k = fold_of(code)
-    detector_path = BACK_DETECTOR_DIR / tag / f"fold{k}.onnx"
+    # 'tagA+tagB': an ensemble of both tags' fold models.
+    detector_path = tuple(
+        BACK_DETECTOR_DIR / t / f"fold{k}.onnx" for t in tag.split("+")
+    )
+    if len(detector_path) == 1:
+        detector_path = detector_path[0]
     classifier_path = (
         CLASSIFIER_DIR / classifier_tag / f"fold{k}.onnx" if classifier_tag else None
     )

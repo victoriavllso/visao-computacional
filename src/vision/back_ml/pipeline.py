@@ -26,7 +26,12 @@ from vision.back_ml import models
 from vision.back_ml.fields import VALUE_CLASSES
 from vision.back_ml.models import Field
 from vision.common.image import rotate
-from vision.common.nutrition import find_label, not_significant, plausible
+from vision.common.nutrition import (
+    NOT_SIGNIFICANT_KEYS,
+    find_label,
+    not_significant,
+    plausible,
+)
 from vision.common.ocr import limit_onnx_threads, rapidocr_lines
 from vision.common.result import BackResult, Features, PhotoType, Reading
 from vision.common.text import TOKEN, Word, normalize, parse_number, similarity
@@ -35,6 +40,33 @@ CACHE_DIR = DATA_DIR / "cache" / "back_ml"
 # Boxes below this score are ignored. Low on purpose: the reading and the
 # label check decide; a missed cell is an unknown value.
 MIN_SCORE = 0.2
+# Detections are computed (and cached) down to this score; each use filters.
+DETECT_FLOOR = 0.01
+# A field class the table-crop pass lacks is taken from the full photo.
+FILL = True
+# A value class still without a cell takes its best candidate down to this
+# score (None: off), from the full photo and crop passes (no extra detector
+# run), then from FALLBACK_PASSES run only for it: "tables" (a crop on every
+# table box) and "tiles" (2x2 overlapping tiles of the photo). The "não
+# contém" sentence wins over these weak cells. On val the passes take the
+# back from 87.2% to 90.1% (app verdicts 80.4% -> 82.4%) for about one more
+# detector run a photo (2.2 -> 3.3 on average); () turns them off.
+FALLBACK_SCORE = 0.01
+FALLBACK_PASSES = ("tables", "tiles")
+TILE_OVERLAP = 0.15
+# Several detectors (an ensemble): class-wise NMS of their boxes at this IoU.
+ENSEMBLE_IOU = 0.5
+# Turn the photo every way and keep the best, instead of stopping at the
+# first turn with a strong value cell.
+TURN_ALL = True
+# The sentence box holds the sentence: its nutrients count without the exact
+# 'signific' anchor (OCR: 'sinificativas', 'signicativas') when a looser
+# anchor is read.
+SENTENCE_LOOSE = False
+# The sentence's zero beats every cell of a nutrient it lists, as in the
+# classical pipeline (otherwise only the weak FILL / fallback cells).
+SENTENCE_WINS = True
+LOOSE_ANCHOR = re.compile(r"contem|quantidad|ficativ|signif|nificat")
 # Photo turned when no value cell scores this much upright.
 TURN_SCORE = 0.5
 TURNS = (90, 270, 180)
@@ -43,7 +75,7 @@ CROP_PASS = True
 CROP_MARGIN = 0.05
 # Photo type: the classifier's old format / no table wins at this
 # probability. Without a classifier, a photo with no field is "no table".
-OLD_FORMAT_MIN = 0.5
+OLD_FORMAT_MIN = 0.9
 NO_TABLE_MIN = 0.5
 # Cells are padded and scaled before recognition (RapidOCR's recognizer
 # reads lines 48 px tall).
@@ -105,21 +137,60 @@ class MlBackResult(BackResult):
     scores: dict = field(default_factory=dict)
 
 
+class ReadMemo:
+    """Results kept for one read when no OcrCache is given: the fallback
+    asks again for detections the first passes already made (lower score)."""
+
+    def __init__(self):
+        self.entries = {}
+
+    def get(self, key, image, compute):
+        if key not in self.entries:
+            self.entries[key] = compute()
+        return self.entries[key]
+
+
 def _cached(cache, key, image, compute):
     return compute() if cache is None else cache.get(key, image, compute)
 
 
-def detect(image, path, cache, key):
-    found = _cached(
-        cache,
-        f"{key}_{models.model_key(path)}",
-        image,
-        lambda: [
-            [f.cls, f.x, f.y, f.w, f.h, f.score]
-            for f in models.detector(path)(image, MIN_SCORE)
-        ],
-    )
-    return [Field(*f) for f in found]
+def iou(a, b):
+    x0, y0 = max(a.x, b.x), max(a.y, b.y)
+    x1, y1 = min(a.x + a.w, b.x + b.w), min(a.y + a.h, b.y + b.h)
+    inter = max(0, x1 - x0) * max(0, y1 - y0)
+    union = a.w * a.h + b.w * b.h - inter
+    return inter / union if union > 0 else 0.0
+
+
+def merge(fields):
+    """Class-wise NMS: the best box of each overlapping group."""
+    kept = []
+    for f in sorted(fields, key=lambda f: -f.score):
+        if all(k.cls != f.cls or iou(k, f) < ENSEMBLE_IOU for k in kept):
+            kept.append(f)
+    return kept
+
+
+def detect(image, path, cache, key, min_score=None):
+    """Fields of at least `min_score` (MIN_SCORE); `path` may be a list of
+    detectors (an ensemble)."""
+    min_score = MIN_SCORE if min_score is None else min_score
+    paths = path if isinstance(path, (list, tuple)) else [path]
+    found = []
+    for one in paths:
+        raw = _cached(
+            cache,
+            f"{key}_{models.model_key(one)}_f{DETECT_FLOOR}",
+            image,
+            lambda: [
+                [f.cls, f.x, f.y, f.w, f.h, f.score]
+                for f in models.detector(one)(image, DETECT_FLOOR)
+            ],
+        )
+        found += [Field(*f) for f in raw]
+    if len(paths) > 1:
+        found = merge(found)
+    return [f for f in found if f.score >= min_score]
 
 
 def value_strength(fields):
@@ -143,9 +214,102 @@ def turn_and_detect(image, path, cache):
         total, top = value_strength(found)
         if total > best[0]:
             best = (total, degrees, turned, found)
-        if top >= TURN_SCORE:
+        if top >= TURN_SCORE and not TURN_ALL:
             break
     return best[1], best[2], best[3]
+
+
+def crop_box(image, t):
+    height, width = image.shape[:2]
+    mx, my = int(CROP_MARGIN * t.w), int(CROP_MARGIN * t.h)
+    x0, y0 = max(0, t.x - mx), max(0, t.y - my)
+    x1, y1 = min(width, t.x + t.w + mx), min(height, t.y + t.h + my)
+    return x0, y0, x1, y1
+
+
+def detect_in(image, region, path, cache, key, min_score):
+    """Fields found in a region of the image, in the image's coordinates."""
+    x0, y0, x1, y1 = region
+    crop = image[y0:y1, x0:x1]
+    if crop.size == 0:
+        return []
+    found = detect(crop, path, cache, f"{key}{x0}-{y0}-{x1}-{y1}", min_score)
+    return [Field(f.cls, f.x + x0, f.y + y0, f.w, f.h, f.score) for f in found]
+
+
+def tiles(image):
+    height, width = image.shape[:2]
+    h, w = int(height * (0.5 + TILE_OVERLAP / 2)), int(width * (0.5 + TILE_OVERLAP / 2))
+    return [(x0, y0, x0 + w, y0 + h) for y0 in (0, height - h) for x0 in (0, width - w)]
+
+
+def fill_and_fallback(image, full, fields, path, cache, degrees):
+    """(fields, extra classes): FILL and FALLBACK_SCORE above."""
+    have = {f.cls for f in fields}
+    extra = set()
+    if FILL:
+        for cls in {f.cls for f in full} - have - {"table"}:
+            best = max((f for f in full if f.cls == cls), key=lambda f: f.score)
+            fields = [*fields, best]
+            extra.add(cls)
+        have = {f.cls for f in fields}
+    if FALLBACK_SCORE is None:
+        return fields, extra
+    missing = [c for c in VALUE_CLASSES.values() if c not in have]
+    if not missing:
+        return fields, extra
+    weak = detect(image, path, cache, f"r{degrees}_det", FALLBACK_SCORE)
+    tables = sorted((f for f in fields if f.cls == "table"), key=lambda f: -f.score)
+    if tables:
+        weak += detect_in(
+            image,
+            crop_box(image, tables[0]),
+            path,
+            cache,
+            f"r{degrees}_crop",
+            FALLBACK_SCORE,
+        )
+    passes = [weak]
+    if "tables" in FALLBACK_PASSES:
+        others = [
+            f
+            for f in detect(image, path, cache, f"r{degrees}_det", FALLBACK_SCORE)
+            if f.cls == "table"
+        ]
+        passes.append(
+            [
+                g
+                for t in others[:4]
+                for g in detect_in(
+                    image,
+                    crop_box(image, t),
+                    path,
+                    cache,
+                    f"r{degrees}_crop",
+                    FALLBACK_SCORE,
+                )
+            ]
+        )
+    if "tiles" in FALLBACK_PASSES:
+        passes.append(
+            [
+                g
+                for region in tiles(image)
+                for g in detect_in(
+                    image, region, path, cache, f"r{degrees}_tile", FALLBACK_SCORE
+                )
+            ]
+        )
+    for candidates in passes:
+        for cls in list(missing):
+            found = [f for f in candidates if f.cls == cls]
+            if found:
+                fields = [*fields, max(found, key=lambda f: f.score)]
+                extra.add(cls)
+                missing.remove(cls)
+        if not missing:
+            break
+    return fields, extra
 
 
 def crop_pass(image, fields, path, cache, degrees):
@@ -156,17 +320,11 @@ def crop_pass(image, fields, path, cache, degrees):
     if not tables:
         return fields
     t = tables[0]
-    height, width = image.shape[:2]
-    mx, my = int(CROP_MARGIN * t.w), int(CROP_MARGIN * t.h)
-    x0, y0 = max(0, t.x - mx), max(0, t.y - my)
-    x1, y1 = min(width, t.x + t.w + mx), min(height, t.y + t.h + my)
-    crop = image[y0:y1, x0:x1]
-    if crop.size == 0:
-        return fields
-    found = detect(crop, path, cache, f"r{degrees}_crop{x0}-{y0}-{x1}-{y1}")
     inner = [
-        Field(f.cls, f.x + x0, f.y + y0, f.w, f.h, f.score)
-        for f in found
+        f
+        for f in detect_in(
+            image, crop_box(image, t), path, cache, f"r{degrees}_crop", MIN_SCORE
+        )
         if f.cls != "table"
     ]
     if not any(f.cls in VALUE_CLASSES.values() for f in inner):
@@ -331,7 +489,16 @@ def read_sentence(image, fields, cache, degrees):
     key = f"sentence_r{degrees}_{best.x}-{best.y}-{best.w}-{best.h}"
     lines = _cached(cache, key, crop, lambda: rapidocr_lines(crop, RECOGNIZER))
     rows = [[Word(text, 0, 0, 1, 1)] for _, text, _ in lines]
-    return not_significant(rows)
+    found = not_significant(rows)
+    if found or not SENTENCE_LOOSE:
+        return found
+    text = normalize(" ".join(text for _, text, _ in lines))
+    if not LOOSE_ANCHOR.search(text):
+        return set()
+    text = text.split("percentual")[0]
+    return {
+        n for n, keys in NOT_SIGNIFICANT_KEYS.items() if any(k in text for k in keys)
+    }
 
 
 def photo_type(probabilities, fields):
@@ -355,6 +522,7 @@ def read_back_ml(
         if image is None:
             raise FileNotFoundError(path)
     detector_path = detector_path or models.DETECTOR_PATH
+    cache = ReadMemo() if cache is None else cache
     # None: the installed classifier, if there is one; False: none.
     if classifier_path is None and models.CLASSIFIER_PATH.exists():
         classifier_path = models.CLASSIFIER_PATH
@@ -370,15 +538,24 @@ def read_back_ml(
         )
 
     degrees, turned, fields = turn_and_detect(image, detector_path, cache)
+    full = fields
     if CROP_PASS:
         fields = crop_pass(turned, fields, detector_path, cache, degrees)
+    fields, extra = fill_and_fallback(
+        turned, full, fields, detector_path, cache, degrees
+    )
     kind = photo_type(probabilities, fields)
 
     values, sources, scores, matches = {}, {}, {}, {}
     if kind.readable:
         tables = [f for f in fields if f.cls == "table"]
         table = max(tables, key=lambda f: f.score) if tables else None
+        listed = read_sentence(turned, fields, cache, degrees)
         for nutrient in Nutrient:
+            if nutrient in listed and (
+                SENTENCE_WINS or VALUE_CLASSES[nutrient] in extra
+            ):
+                continue  # the sentence wins over a weak cell
             value, source, score = read_value(
                 turned, nutrient, fields, table, cache, degrees
             )
@@ -388,7 +565,7 @@ def read_back_ml(
             if value is not None:
                 values[nutrient] = value
                 matches[nutrient] = ("cell", value)
-        for nutrient in read_sentence(turned, fields, cache, degrees):
+        for nutrient in listed:
             if nutrient not in values:
                 values[nutrient] = 0.0
                 sources[nutrient] = "ml:not_significant"

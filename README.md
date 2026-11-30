@@ -161,16 +161,45 @@ Downloads the raw (uncropped) photos at full resolution, from the AWS mirror wit
 
 Applies the ANVISA rules (below) to the Open Food Facts values of each product. Output: `data/brazil_pairs/off_expected_warnings.parquet` with, per product, the basis (`100g`/`100ml`, from the package quantity), the Annex XVI exemption, `requires_<nutrient>` and `needs_warning` (`None` when undecidable). This is the reference answer for the image pipelines.
 
-### Current numbers (dataset of 2026-10-10)
+### Current numbers (pinned snapshot of 2026-10-18)
 
 | Step | Products |
 | :--- | ---: |
-| Full dataset | 4,788,297 |
-| Brazil | 36,446 |
-| `front_pt` + `nutrition_pt`, both since 2023-10-09 | 2,532 |
-| — `dev` | 944 |
-| — `val` | 395 |
-| — `unlabeled` | 1,193 |
+| Full dataset | 4,819,505 |
+| Brazil | 37,126 |
+| `front_pt` + `nutrition_pt`, both since 2023-10-09 | 2,571 |
+| — `dev` | 949 |
+| — `val` | 399 |
+| — `unlabeled` | 1,223 |
+
+---
+
+## 📈 Current results: classical vs learned (2026-11-30)
+
+The two back pipelines, the front methods and the whole app, on the same products, current code and labels. Dev: the learned models are the cross-validation folds that didn't train on each product (out of fold); val: the installed models (`models/*.onnx`). The classical app pairs the classical back with the classical locator front; the learned one (`APP_BACK_METHOD=ml`) pairs the learned back, with its defaults (extra detector passes on, see [Learned Back Pipeline](#-learned-back-pipeline-back-ml)), with the YOLO front.
+
+| | Classical | Learned |
+| :--- | ---: | ---: |
+| Back: all three decisions right, dev (829 readable photos) | 89.6% | **89.9%** |
+| Back: all three decisions right, val (312) | 86.2% | **90.1%** |
+| Back: tables / linear text, dev (734 / 95) | 91.0% / **78.9%** | **92.6%** / 68.4% |
+| Front: all three warnings right, dev (491) | 94.9% (locator) | **98.8%** (YOLO) |
+| Front: all three warnings right, val (388) | 93.6% (locator) | **97.7%** (YOLO) |
+| App: same verdict as the labels, dev (495 products) | 85.5% | **87.1%** |
+| App: same verdict as the labels, val (393) | 76.6% | **82.4%** |
+| App: false accusations, dev / val | 25 / 27 | **13 / 13** |
+| App: median seconds per product, dev | 20.3 s | **5.2 s** |
+
+- The two backs tie on dev and the learned one leads on val: part of the classical rules were written from dev's errors (89.6% → 86.2%), while the learned back is scored out of fold on dev too. The classical back is still ahead on linear text, which its rules were written for.
+- Much of the app's difference comes from the front: with the same classical back, the YOLO front instead of the locator gives 87.3% (dev) and 80.4% (val), with 7 and 13 false accusations, because the locator misses printed warnings.
+- The learned app is about 4× faster. Times are one process on the shared UFSC server under heavy load, all runs in the same session: compare the ratios, not the absolute values (the classical back alone measured ~11 s a photo on a quieter day).
+
+To rerun it (all runs pinned to 48 cores; a run folder `data/evaluation/cmp_<RUN>/` gets the reports, logs, tables and charts):
+
+```bash
+RUN=20261130 REPS=1 reports/scripts/compare_pipelines.sh [dev|val|both]   # REPS>1: timings as mean ± sd
+pixi run python reports/scripts/compare_pipelines.py --run 20261130      # tables and charts again
+```
 
 ---
 
@@ -271,9 +300,9 @@ pixi run eval --split dev --hand-only --limit 5 --debug
 
 Each metric counts only products whose true value or decision is known. Per nutrient: *label* (row found), *found* (value read), *correct* (within 5%), *decision* (same warning decision as the truth). Photos classified as not readable get no values (the pipeline abstains). The report has the photo type confusion matrix against the hand labels and the metrics on three subsets: all photos end-to-end, predicted readable, and **hand-labeled readable** (the unmasked score).
 
-### Final score: validation set (held out, hand-labeled)
+### History: validation score of 2026-11-12
 
-All 399 val products labeled by hand (284 tables, 36 linear, 46 old format, 33 without a readable table), on the pinned 2026-10-18 snapshot, with the 2026-11-12 back pipeline (parser fixes, rotated photos, no nearby-row guesses; all decided on dev). Nothing was tuned on val, so this is the honest estimate:
+Current numbers are in [Current results](#-current-results-classical-vs-learned-2026-11-30). All 399 val products labeled by hand (284 tables, 36 linear, 46 old format, 33 without a readable table), on the pinned 2026-10-18 snapshot, with the 2026-11-12 back pipeline (parser fixes, rotated photos, no nearby-row guesses; all decided on dev). Nothing was tuned on val, so this is the honest estimate:
 
 | | 2026-11-04 | **2026-11-12** |
 | :--- | ---: | ---: |
@@ -290,7 +319,7 @@ The learned OCR library made the difference: on the same photos, labels and code
 
 Val is about 6 points below dev: the decisions made on dev errors fit dev better than new photos. Val also has far more old-format labels (12%, against 2% in dev), and old-format detection is what generalizes worst. Improvements are developed on dev; val is only for checking them at the end.
 
-### Results on hand-labeled dev photos (unmasked)
+### History: hand-labeled dev photos (2026-11-18)
 
 All 946 dev photos labeled by hand (818 tables, 28 linear, 51 old format, 49 without a readable table), same snapshot and environment as val. The 2026-11-18 run (`pixi run eval --split dev --hand-only`, no OCR cache) has this branch's changes (medium-model fallback, parser rules, faster fallbacks) **and** corrected labels: wrong values fixed, photos labeled "no table" re-checked, a few old-format tables labeled as new found in the error analysis ([ERROR_ANALYSIS.md](ERROR_ANALYSIS.md)). The two columns don't isolate the code's gain.
 
@@ -413,7 +442,7 @@ The OCR method loses 3.2 points from dev to val (96.5% → 93.3%), YOLO + OCR no
 
 ### Results on dev (cross-validation)
 
-490 dev photos labeled the front, 4 unreadable; 130 show a warning. YOLO + OCR on dev is the out-of-fold prediction (each photo scored by the model that didn't train on it).
+490 dev photos labeled the front, 4 unreadable; 130 show a warning. YOLO + OCR on dev is the out-of-fold prediction (each photo scored by the model that didn't train on it). With the folds retrained on 2026-11-28, YOLO + OCR scores 98.8% on dev; the tables below are from the first folds.
 
 | | OCR | YOLO + OCR |
 | :--- | ---: | ---: |
@@ -434,7 +463,7 @@ Detector, out of fold (494 photos, 134 labeled boxes; ultralytics' mAP@0.5 per h
 | 0.25 | 95.3% | 94.0% | 96.2% | 94.8% | 0.8% |
 | 0.5 | 95.3% | 93.3% | 99.2% | 93.3% | 0.3% |
 
-**Classical locator** (dev, `--method locate`; not yet scored on val). Variants: `locate` the crops alone (the app's), `locate+ocr` also the whole-photo OCR (a warning found by either). Box recall at IoU 0.5: 77% (the detector 95%); candidates on 76% of photos without a panel (the purity rule makes them harmless).
+**Classical locator** (dev, `--method locate`; on val: **93.6%**, against 93.3% for the whole-photo OCR and 97.7% for YOLO + OCR). Variants: `locate` the crops alone (the app's), `locate+ocr` also the whole-photo OCR (a warning found by either). Box recall at IoU 0.5: 77% (the detector 95%); candidates on 76% of photos without a panel (the purity rule makes them harmless).
 
 | | All three right | Photos with a warning | Time per photo, median |
 | :--- | ---: | ---: | ---: |
@@ -498,17 +527,34 @@ photo ─► photo-type classifier (YOLO-cls) ─► old format / no table: abst
 - **Training** (`src/training/back_detector.py`, `back_classifier.py`, environment `detector`): the front detector's protocol. Dev only; 5 folds by barcode for out-of-fold scores, plus a final model on all of dev for val; fixed epochs, last weights, no selection on held-out photos. The detector trains on each photo and on its table's crop (YOLO26n, `imgsz` 1280, no flips, mosaic 0.5 closed for the last 30 epochs); the classifier on letterboxed photos (YOLO26n-cls, 640, rare classes repeated). Models are exported to ONNX and run on ONNX Runtime (CPU), ~1 s per photo.
 - **Hybrid** (`--back hybrid`, `vision/back_ml/hybrid.py`): both pipelines read the photo; a value both read the same is kept, one only one read is taken, and a disagreement gives an unknown value (inconclusive) by default (`--value-rule`); either pipeline seeing an old-format table abstains (`--type-rule`).
 - **Evaluation**: `pixi run eval ... --back ml|hybrid --cv-tag <detector tag> [--cls-cv-tag <classifier tag>]` reads each dev product with the fold model that didn't see it; `pixi run eval-e2e ... --back-method ml|hybrid --back-cv-tag <tag>` does the same end to end. Without `--cv-tag` the installed models (`models/back_detector.onnx`, `models/back_classifier.onnx`) are used, which trained on dev: in-sample. Results link to `data/evaluation/latest/back_<split>_<method>.*` and `e2e_<split>_<method>.*`.
-- **App**: `APP_BACK_METHOD=ml|hybrid` (default: the classical pipeline until the learned one is scored on val).
+- **Using the detector better** (`vision/back_ml/pipeline.py`, all measured on dev out of fold, then on val once). The first version read the values it found as precisely as the classical pipeline but found fewer: most lost values had a cell the detector saw only weakly, only on the table's crop or only on the photo, or only in another orientation. Without retraining:
+  - `FILL`: a field the table-crop pass lacks is taken from the photo pass.
+  - `FALLBACK_SCORE = 0.01`: a value still without a cell takes its best candidate down to that score (the "não contém" sentence still wins over these weak cells).
+  - `FALLBACK_PASSES = ("tables", "tiles")` (default): for the values still missing, the detector runs again on a crop of every table box and on 2×2 overlapping tiles of the photo. About one more detector run a photo (2.2 → 3.3 on average) for +2 to +3 points; `()` turns them off (val: back 87.2%, app verdicts 80.4%).
+  - `SENTENCE_WINS`: the "não contém" sentence's zero beats every cell of a nutrient it lists, as in the classical pipeline.
+  - `TURN_ALL`: the photo is read in every orientation and the best reading kept.
+  - `OLD_FORMAT_MIN = 0.9`: the classifier's "old format" wins only at that probability.
 
-No results yet: the models are trained on the UFSC server (see ML_PIPELINE_PLAN.md, "Running it").
+  | Dev, out of fold, all three decisions right | |
+  | :--- | ---: |
+  | First version | 82.4% |
+  | + weak cells for missing values (`FILL`, fallback) | 85.8% |
+  | + extra passes (table crops, tiles) | 87.8% |
+  | + sentence wins, every turn, old format at 0.9 | 89.9% |
+
+  On val, the same changes take the learned back from 83.0% to 90.1%.
+- **What limits it is the data**: in the first version the detector found every cell on 90% of the regular tables but on 46% of the linear-text labels (about 77 per training fold), and its cell recall falls from 97% on tables tilted under 3° to 79% at 6–10°. 70% of the missed cells have no detection at all at their place, even at score 0.01. In-sample mAP50-95 is 0.90 against 0.67–0.71 held out. Larger detectors (YOLO26s, YOLO26m), stronger augmentation (rotation up to 12°, shear, perspective: 89.7%) and repeating the hard photos (89.3%) didn't beat the current model (89.9%); two detectors combined reach 91.4% but double the detection time. The next step is more data, such as the 1,223 unlabeled products.
+- **App**: `APP_BACK_METHOD=ml|hybrid` uses the learned (or hybrid) back, and then the YOLO front (default: the classical back with the locator front). Results: [Current results](#-current-results-classical-vs-learned-2026-11-30).
 
 ---
 
 ## ✅ Whole system: photos → verdict (the app)
 
-The app (`web/`, see its README) runs the back pipeline, the rules and the front pipeline (YOLO + OCR) on a pair of photos and gives a verdict: compliant, inconclusive or non-compliant. `pixi run eval-e2e --split dev` compares that verdict with the one the hand labels of both sides give (same rules, same `summarize()`), on every product with both sides labeled.
+The app (`web/`, see its README) runs the back pipeline, the rules and the front pipeline on a pair of photos and gives a verdict: compliant, inconclusive or non-compliant. The front follows the back: the classical back (default) reads the front with the classical locator, so that app uses no model trained by us; `APP_BACK_METHOD=ml` (or `hybrid`) reads it with YOLO + OCR; `APP_FRONT_METHOD=locate|ocr|yolo` forces one. `pixi run eval-e2e --split dev` compares the verdict with the one the hand labels of both sides give (same rules, same `summarize()`), on every product with both sides labeled.
 
-Dev, 493 products (2026-11-18, local, 8 workers, no OCR cache, 680 s; this branch's code and corrected labels, see above):
+Current numbers for both apps: [Current results](#-current-results-classical-vs-learned-2026-11-30). The rest of this section is the history of the classical back with the YOLO front.
+
+Dev, 493 products (2026-11-18, local, 8 workers, no OCR cache, 680 s):
 
 | Labels \ App | compliant | inconclusive | non-compliant |
 | :--- | ---: | ---: | ---: |
