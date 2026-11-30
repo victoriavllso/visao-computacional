@@ -18,12 +18,8 @@ keeps the turn only if the parser reads it better (vision/back/pipeline.py).
 import cv2
 import pytesseract
 
-# Degrees to turn the photo clockwise so that it is upright (OSD's "rotate").
-ROTATIONS = {
-    90: cv2.ROTATE_90_CLOCKWISE,
-    180: cv2.ROTATE_180,
-    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
-}
+from vision.common.image import ROTATIONS
+
 # On 40 upright dev photos OSD answered 0, or another angle with confidence
 # below 1; on the sideways ones it was right whenever confident (2 to 10).
 MIN_OSD_CONFIDENCE = 2.0
@@ -35,10 +31,6 @@ TALL_RATIO = 1.5
 MIN_LINE_CHARS = 4
 MIN_VERTICAL_SHARE = 0.5
 MIN_LINES = 5
-
-
-def rotate(image, degrees):
-    return cv2.rotate(image, ROTATIONS[degrees]) if degrees else image
 
 
 def osd_rotation(image):

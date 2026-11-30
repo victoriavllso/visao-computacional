@@ -103,10 +103,13 @@ returns:
 - **rules**: `rules.anvisa.assess(facts, Exemption.NONE)` → required
   warnings (True / False / None when a value couldn't be read). The app
   doesn't ask for the product category yet, so no exemption is assumed;
-- **front**: `vision.front.warnings.read_front` → printed warnings. It uses
-  YOLO + OCR when `models/front_detector.onnx` is there, OCR on the whole
-  photo otherwise; `APP_FRONT_METHOD=ocr|yolo` forces one. A panel found with
-  no nutrient read counts as "couldn't tell", not as "no warning".
+- **front**: `vision.front.warnings.read_front` → printed warnings. It
+  follows the back method: with the classical back (the default), the
+  classical panel locator + OCR of its crops, no trained model; with
+  `APP_BACK_METHOD=ml|hybrid`, YOLO + OCR when `models/front_detector.onnx`
+  is there, OCR of the whole photo otherwise.
+  `APP_FRONT_METHOD=locate|ocr|yolo` forces one. A panel found with no nutrient read
+  counts as "couldn't tell", not as "no warning".
 
 Analyses run one at a time (the OCR models aren't shared across threads).
 

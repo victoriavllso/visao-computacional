@@ -10,30 +10,21 @@ from pathlib import Path
 import cv2
 
 from rules.anvisa import Nutrient, NutritionFacts
-from vision.back.classify import Features, PhotoType, classify, features
+from vision.back.classify import classify, features
 from vision.back.locate import Table, locate_table
-from vision.back.orient import osd_rotation, rotate, vertical_text
-from vision.back.ocr import (
+from vision.back.ocr import TARGET_TEXT_HEIGHT, prepare, read_row, read_words
+from vision.back.orient import osd_rotation, vertical_text
+from vision.back.parse import is_unit, parse_table, value_in_column
+from vision.common.image import rotate
+from vision.common.nutrition import NOT_SIGNIFICANT, plausible
+from vision.common.ocr import (
     NATIVE,
     RAPIDOCR_MAX_SIDE,
-    TARGET_TEXT_HEIGHT,
-    prepare,
-    read_row,
     rapidocr_lines,
-    read_words,
     words_from_lines,
 )
-from vision.back.parse import (
-    NOT_SIGNIFICANT,
-    Reading,
-    Word,
-    is_unit,
-    normalize,
-    parse_number,
-    parse_table,
-    plausible,
-    value_in_column,
-)
+from vision.common.result import BackResult, PhotoType
+from vision.common.text import Word, normalize, parse_number
 
 # Re-read the value region of each found label as a single text line:
 # "fill" only missing values, "override" every value, None to skip. It helped
@@ -63,6 +54,10 @@ UNCERTAIN_AS = PhotoType.OLD_FORMAT
 # Turn photos taken on their side or upside down before reading them
 # (vision/back/orient.py).
 ORIENT = True
+# Ask OSD for a turn only when the photo as is reads poorly: not readable,
+# or fewer than all three values and the '100 g' header (reading_score).
+# OSD costs ~2 s on every photo, and few photos are turned.
+ORIENT_GATE = False
 # When the located table leaves a value unread, or looks empty, RapidOCR
 # reads the whole photo and fills only the missing values. The locator's box
 # is the ruled lines plus one text height: tables whose lines are faint or
@@ -70,7 +65,7 @@ ORIENT = True
 # far left), and bent bottom rows fall outside. Tesseract keeps the crop (it
 # needs the scaling and binarization); RapidOCR reads whole photos well.
 FULL_PHOTO_FALLBACK = True
-# RapidOCR's PP-OCRv6 model size: "small" or "medium" (vision/back/ocr.py).
+# RapidOCR's PP-OCRv6 model size: "small" or "medium" (vision/common/ocr.py).
 RAPIDOCR_MODEL = "small"
 # Level RapidOCR's tilted text lines before grouping rows, on images that
 # weren't straightened (no table located, the whole photo):
@@ -86,7 +81,10 @@ LEVEL_TEXT = False
 # fail on different photos), as this fallback 91.9% (+9, none broken), run
 # on 19% of the photos. Before Tesseract instead of after: 92.0% (+1), but
 # run on 29% of the photos, unreadable ones too.
-FALLBACK_MODEL = "medium"
+# Off by default since 2026-11-28 (no OCR cache, dev, 16 workers): it took
+# ~68% of the back's time (~180 photos, up to ~200 s each, most finding
+# nothing) for ~25 values. "medium" turns it back on.
+FALLBACK_MODEL = None
 # The larger model reads only the rows still missing a value: a strip of
 # the crop around each label (the full width, ROW_STRIP label heights above
 # and below its center) instead of the whole crop, as its cost grows with
@@ -100,24 +98,6 @@ ROW_STRIP = 1.0
 # the next row's digits). Dropped; None keeps it. Words with letters stay:
 # a label on slanted text can be as tall as its strip.
 ROW_EDGE = 1
-
-
-@dataclass
-class BackResult:
-    reading: Reading
-    table: Table | None
-    photo_type: PhotoType
-    features: Features
-    # Clockwise degrees the photo was turned before reading it.
-    rotation: int = 0
-    # Lines read by the learned OCR, when it ran (orientation cue).
-    lines: list = field(default_factory=list, repr=False)
-
-    @property
-    def readable(self):
-        """Only readings of new-format tables or linear text can be checked
-        against RDC 429/2020."""
-        return self.photo_type.readable
 
 
 # The fallbacks for what the first reading left unread (stages 3b and 4:
@@ -152,7 +132,7 @@ def read_back(
     """`locate` and `preprocess` switch the classical steps off, to measure
     what each one adds.  `debug_dir`, when set, saves intermediate images and
     a JSON summary to that directory. `cache`, an OcrCache of this photo
-    (vision/back/cache.py), returns stored OCR results instead of running
+    (vision/common/cache.py), returns stored OCR results instead of running
     the OCR again."""
     if isinstance(image, str):
         path, image = image, cv2.imread(image)
@@ -160,6 +140,8 @@ def read_back(
             raise FileNotFoundError(path)
 
     entries = [(*_read(image, locate, preprocess, debug_dir, cache), 0)]
+    if orient and ORIENT_GATE and reading_score(entries[0][0]) == (True, 4):
+        orient = False
     if orient:
         # OSD only suggests a turn: it also asked for 180 degrees on upright
         # photos the parser read right (dev, confidence up to 4.6). Each turn

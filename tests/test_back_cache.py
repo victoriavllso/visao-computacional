@@ -1,9 +1,9 @@
 import numpy as np
 
-from vision.back import cache as cache_module
 from vision.back import pipeline
-from vision.back.cache import OcrCache
-from vision.back.parse import Word
+from vision.common import cache as cache_module
+from vision.common.cache import OcrCache
+from vision.common.text import Word
 
 
 def counter(value):
@@ -88,7 +88,7 @@ def test_tilted_lines_are_leveled():
     """Words of one tilted row share a height once leveled."""
     import math
 
-    from vision.back.ocr import text_tilt, words_from_lines
+    from vision.common.ocr import text_tilt, words_from_lines
     from vision.back.parse import group_rows
 
     def tilted(x, y, w, h, text, degrees=4):

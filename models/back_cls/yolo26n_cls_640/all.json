@@ -1,0 +1,24 @@
+{
+  "args": {
+    "folds": [
+      "all"
+    ],
+    "model": "yolo26n-cls.pt",
+    "imgsz": 640,
+    "epochs": 60,
+    "batch": 32,
+    "device": "0",
+    "workers": 2,
+    "tag": "yolo26n_cls_640",
+    "limit": null,
+    "install": false
+  },
+  "onnx": "/home/progin/ufsc/visao-computacional/data/detector/back_cls/yolo26n_cls_640/all.onnx",
+  "photos": 949,
+  "accuracy": 1.0,
+  "confusion": {
+    "no_table -> no_table": 49,
+    "old_format -> old_format": 51,
+    "readable -> readable": 849
+  }
+}

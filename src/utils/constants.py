@@ -26,6 +26,16 @@ OFF_EXPECTED_WARNINGS_FILE: Path = (
 BACK_LABELS_DIR: Path = PROJECT_ROOT / "labels" / "back"
 # Warnings seen on the front photo, and the boxes around them.
 FRONT_LABELS_DIR: Path = PROJECT_ROOT / "labels" / "front"
+# Boxes of the back photo's fields (values, '100 g' header, table), checked
+# by hand, to train the back detector (vision/back_ml). A directory of its
+# own: load_labels() merges every .jsonl file of a directory.
+BACK_BOXES_DIR: Path = PROJECT_ROOT / "labels" / "back_boxes"
+# Automatic back boxes (src/training/back_boxes.py), versioned so that the
+# box page starts from them on every machine. Not in BACK_BOXES_DIR: every
+# file there counts as checked by hand.
+AUTO_BACK_BOXES_FILE: Path = (
+    PROJECT_ROOT / "labels" / "back_boxes_auto" / "auto_boxes.jsonl"
+)
 
 # Selected-image keys used for each side of the package. Open Food Facts has
 # no "back" key: the back of the package is the nutrition table photo.

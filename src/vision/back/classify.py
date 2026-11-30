@@ -22,25 +22,9 @@ with no evidence either way the type is UNCERTAIN, and the pipeline reads it
 again with the learned OCR before deciding.
 """
 
-from dataclasses import dataclass
-from enum import Enum
-
 from rules.anvisa import Nutrient
-from vision.back.parse import normalize
-
-
-class PhotoType(Enum):
-    TABLE = "table"
-    LINEAR = "linear"
-    OLD_FORMAT = "old_format"
-    NO_TABLE = "no_table"
-    # Nutrition text without format evidence; resolved with more OCR text.
-    UNCERTAIN = "uncertain"
-
-    @property
-    def readable(self):
-        return self in (PhotoType.TABLE, PhotoType.LINEAR)
-
+from vision.common.result import Features, PhotoType
+from vision.common.text import normalize
 
 # Hand label status → photo type.
 STATUS_TYPES = {
@@ -81,31 +65,6 @@ OLD_FORMAT_TEXT = ("quantidadeporporcao", "dietade2000", "8400kj")
 
 # Thresholds, to tune on dev hand labels.
 MIN_NUTRITION_WORDS = 3
-# Nutrition words needed for a '100 g' header to count.
-MIN_HEADER_CONTEXT = 1
-
-
-@dataclass(frozen=True)
-class Features:
-    ruled_rows: int
-    nutrition_words: int
-    has_100_header: bool
-    has_added_sugars: bool
-    has_per_100_text: bool
-    has_explicit_linear: bool
-    has_new_format_text: bool
-    has_old_format_text: bool
-
-    @property
-    def new_format_evidence(self):
-        # A lone '100 g' is often the net weight printed on the package.
-        header = self.has_100_header and self.nutrition_words >= MIN_HEADER_CONTEXT
-        return (
-            header
-            or self.has_added_sugars
-            or self.has_per_100_text
-            or self.has_new_format_text
-        )
 
 
 def features(table, words, reading) -> Features:
