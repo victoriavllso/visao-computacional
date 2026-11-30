@@ -60,8 +60,20 @@ command -v pixi > /dev/null || export PATH=$PATH:$HOME/privado/.pixi/bin:$HOME/.
 RUNNER="nice -n 10 taskset -c $CPUS env ORT_THREADS=1 OMP_THREAD_LIMIT=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 pixi run"
 
 done_run() { ls "$OUT"/runs/*_"$1"/*.csv > /dev/null 2>&1; }
-# The evaluations write to data/evaluation/<kind>_<split>_<time>_<tag>/; move it into the run folder.
-collect() { local d; for d in data/evaluation/*_"$1"; do [ -d "$d" ] && mv "$d" "$OUT/runs/"; done; }
+# The evaluations write to data/evaluation/<kind>_<split>_<time>_<tag>/ and point
+# data/evaluation/latest/ at it; move it into the run folder and repoint those links.
+collect() {
+  local d n l t
+  for d in data/evaluation/*_"$1"; do
+    [ -d "$d" ] || continue
+    n=$(basename "$d")
+    mv "$d" "$OUT/runs/"
+    for l in data/evaluation/latest/*; do
+      t=$(readlink "$l") || continue
+      case "$t" in "../$n/"*) ln -sfn "../cmp_${RUN}/runs/${t#../}" "$l" ;; esac
+    done
+  done
+}
 job() {  # name, pixi task, args...
   local name=cmp_${RUN}_$1 task=$2; shift 2
   if done_run "$name"; then echo "skip $name (done)"; return; fi
